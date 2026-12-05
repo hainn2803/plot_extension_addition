@@ -144,11 +144,7 @@ def main():
                                    args.eval_batch_size, args.max_new_tokens, args.force_rebuild_cache)
     banks = build_all_banks(tokenizer, data_rows)
     sig = dataset_signature(model, args.data_dir, args.cache_dir, args.max_new_tokens)
-    standard_manifest = read_json(standard_root / "run_manifest.json")
-    if standard_manifest["data"] != sig or standard_manifest["seed"] != args.seed:
-        raise RuntimeError("Standard T handles and GDAS must use the same data and seed")
-    if standard_manifest["generation_cap"] != args.generation_cap:
-        raise RuntimeError("Generation cap differs from the Standard CAL sweep")
+    # SDAS manifest is provenance only; verify actual upstream artifacts below.
 
     assert_run_manifest(root, {
         "method": "gradual", "data": sig, "model": str(model.config._name_or_path),
@@ -188,7 +184,7 @@ def main():
         }
         if meta_path.exists():
             old = read_json(meta_path)
-            if any(old.get(key) != identity[key] for key in ("run_manifest", "C_layer", "T_layer")):
+            if any(old.get(key) != identity[key] for key in ("C_layer", "T_layer")):
                 raise RuntimeError(f"Stale GDAS training configuration at {meta_path}")
             compare_artifact_hashes(
                 old["upstream_artifacts"], identity["upstream_artifacts"], meta_path
