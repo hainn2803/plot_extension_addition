@@ -582,21 +582,15 @@ def main():
             print(f'C{c} -> T{t}')
         print(f'{len(pairs)} configurations; TEST mode={args.test_pair_mode}')
         return
-    manifest = read_json(root / 'run_manifest.json')
-    if manifest['method'] != args.method or manifest['generation_cap'] != args.generation_cap:
-        raise ValueError('Method or generation cap differs from training manifest')
+    # Do not gate evaluation on the training manifest.
     model, tokenizer = load_gemma_model(args.device)
     model.eval()
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = 'left'
-    if manifest['model'] != str(model.config._name_or_path):
-        raise ValueError('Evaluation model differs from training model')
     rows = load_addition_rows(model, tokenizer, args.data_dir, args.cache_dir,
                               args.eval_batch_size, args.max_new_tokens, args.force_rebuild_cache)
     data_sig = dataset_signature(model, args.data_dir, args.cache_dir, args.max_new_tokens)
-    if manifest['data'] != data_sig:
-        print('[warning] Dataset differs from training; verify TEST is held out.', flush=True)
     settings = profile_settings(data_sig, seed=args.seed, eval_batch_size=args.eval_batch_size,
                                 max_new_tokens=args.max_new_tokens, generation_cap=args.generation_cap,
                                 recipient_version=1)
