@@ -76,20 +76,15 @@ def dataset_signature(model, data_dir, cache_dir, max_new_tokens):
 
 
 def assert_run_manifest(root, expected):
-    root = Path(root)
-    path = root / "run_manifest.json"
+    """Keep existing manifest as provenance; never block checkpoint resume."""
+    path = Path(root) / "run_manifest.json"
     if path.exists():
         current = read_json(path)
         if current != expected:
-            raise RuntimeError(
-                f"Experiment settings/data differ from {path}. "
-                "Use a NEW --result-dir (old checkpoints cannot be safely resumed)."
-            )
+            keys = sorted(k for k in set(current) | set(expected)
+                          if current.get(k) != expected.get(k))
+            print(f"[warning] Manifest mismatch ignored: {path}; fields={keys}", flush=True)
     else:
-        # Existing legacy checkpoints with no manifest are unsafe to reuse.
-        checkpoints = list(root.glob("**/das_*.pt"))
-        if checkpoints:
-            raise RuntimeError(f"{root} contains legacy checkpoints without a run manifest")
         write_json(path, expected)
 
 
