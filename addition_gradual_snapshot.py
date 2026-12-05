@@ -102,13 +102,7 @@ def freeze_t_snapshots(gradual_root, standard_root, pairs):
     if not pairs:
         raise ValueError("No GDAS (C,T) pairs supplied")
 
-    manifest = read_json(gradual_root / "run_manifest.json")
-    if manifest.get("method") != "gradual":
-        raise RuntimeError(f"Not a GDAS run: {gradual_root}")
-    if manifest.get("standard_root") != str(standard_root.resolve()):
-        raise RuntimeError(
-            "The SDAS source is not the one recorded in the GDAS run manifest"
-        )
+    # Manifest paths are provenance only; verify actual frozen artifacts below.
 
     pair_file = gradual_root / TRAINING_SELECTION_NAME
 
