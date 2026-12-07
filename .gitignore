@@ -14,3 +14,48 @@ addition_filtered_pairs/
 .DS_Store
 
 addition_constants.py
+# Generated figures
+*.png
+*.pdf
+*.svg
+*.jpg
+*.jpeg
+*.eps
+*.webp
+*.tiff
+
+# Generated plots and figures
+*.png
+*.pdf
+*.svg
+*.jpg
+*.jpeg
+*.eps
+*.webp
+*.tiff
+plots/
+figures/
+plots_*/
+
+# Experimental outputs
+results/
+results_*/
+runs/
+runs_*/
+checkpoints/
+cache/
+logs/
+*.log
+*.out
+*.err
+
+# Model checkpoints
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# Python cache
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
