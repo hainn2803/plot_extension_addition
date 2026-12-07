@@ -1,0 +1,347 @@
+%%%%%%% dim = 32 %%%%%%%
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the controlled test set with $d=32$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-controlled-d32}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 99.02 (0.82) & \textbf{99.35} (0.82) & 98.46 (1.58) & 98.56 (1.56) & +0.32 \\
+Joint & 74.64 (23.95) & \textbf{97.94} (3.77) & 85.21 (13.99) & 96.99 (3.76) & \textcolor{green!50!black}{+23.30} \\
+Replay\_T & 49.73 (26.87) & 69.86 (23.56) & 93.14 (4.58) & \textbf{93.80} (3.22) & \textcolor{green!50!black}{+44.07} \\
+Restore\_T & 60.42 (27.35) & 80.16 (15.31) & 86.11 (8.89) & \textbf{86.42} (8.03) & \textcolor{green!50!black}{+26.00} \\
+Recipient\_T & 64.48 (11.90) & 74.83 (7.75) & 77.80 (4.88) & \textbf{80.51} (4.12) & \textcolor{green!50!black}{+16.02} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 94.28 (1.72) & 94.28 (1.72) & 94.28 (1.72) & 94.28 (1.72) & 0.00 \\
+Joint & 90.62 (2.63) & 90.62 (2.63) & 90.62 (2.63) & 90.62 (2.63) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the sensitive test set with $d=32$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-sensitive-d32}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & \textbf{98.64} (2.14) & 98.38 (2.29) & 97.38 (1.80) & 97.76 (1.87) & -0.25 \\
+Joint & 75.16 (23.95) & \textbf{94.51} (6.87) & 83.17 (14.52) & 93.48 (6.45) & \textcolor{green!50!black}{+19.35} \\
+Replay\_T & 49.07 (25.90) & 64.64 (23.88) & \textbf{86.07} (9.00) & 85.68 (9.43) & \textcolor{green!50!black}{+37.00} \\
+Restore\_T & 63.69 (25.05) & 81.01 (15.15) & 87.33 (8.91) & \textbf{87.87} (8.18) & \textcolor{green!50!black}{+24.19} \\
+Recipient\_T & 64.03 (11.68) & 72.80 (8.51) & 75.94 (5.12) & \textbf{77.72} (5.24) & \textcolor{green!50!black}{+13.69} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 92.54 (1.92) & 92.54 (1.92) & 92.54 (1.92) & 92.54 (1.92) & 0.00 \\
+Joint & 89.73 (3.29) & 89.73 (3.29) & 89.73 (3.29) & 89.73 (3.29) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the invariance test set with $d=32$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-invariance-d32}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & \textbf{97.53} (0.95) & 97.49 (1.75) & 90.77 (5.89) & 92.22 (5.93) & -0.04 \\
+Joint & \textbf{89.19} (8.39) & 83.73 (10.31) & 77.43 (12.67) & 78.83 (11.33) & -5.46 \\
+Replay\_T & \textbf{99.38} (0.58) & 98.97 (0.83) & 95.40 (3.24) & 96.29 (3.63) & -0.41 \\
+Restore\_T & 99.81 (0.27) & \textbf{99.91} (0.16) & 99.83 (0.26) & 99.78 (0.32) & +0.10 \\
+Recipient\_T & \textbf{67.20} (6.13) & 66.09 (6.46) & 63.21 (7.96) & 64.14 (7.62) & -1.11 \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 94.55 (1.91) & 94.55 (1.91) & 94.55 (1.91) & 94.55 (1.91) & 0.00 \\
+Joint & 92.17 (2.20) & 92.17 (2.20) & 92.17 (2.20) & 92.17 (2.20) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+%%%%%%% dim = 64 %%%%%%%
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the controlled test set with $d=64$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-controlled-d64}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 99.00 (0.68) & \textbf{99.31} (0.99) & 98.53 (1.52) & 99.09 (1.02) & +0.31 \\
+Joint & 71.02 (23.50) & \textbf{98.27} (1.96) & 84.31 (15.55) & 97.85 (2.47) & \textcolor{green!50!black}{+27.25} \\
+Replay\_T & 51.52 (26.86) & 73.96 (22.23) & 93.94 (3.75) & \textbf{94.43} (3.41) & \textcolor{green!50!black}{+42.91} \\
+Restore\_T & 75.94 (20.35) & 82.35 (14.74) & \textbf{88.94} (8.21) & 88.84 (7.98) & \textcolor{green!50!black}{+13.00} \\
+Recipient\_T & 64.17 (12.72) & 75.53 (7.74) & 78.54 (5.60) & \textbf{80.74} (5.04) & \textcolor{green!50!black}{+16.57} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 94.20 (1.15) & 94.20 (1.15) & 94.20 (1.15) & 94.20 (1.15) & 0.00 \\
+Joint & 90.58 (2.18) & 90.58 (2.18) & 90.58 (2.18) & 90.58 (2.18) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the sensitive test set with $d=64$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-sensitive-d64}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 98.70 (2.02) & \textbf{98.87} (1.61) & 98.03 (1.55) & 98.55 (1.40) & +0.17 \\
+Joint & 73.88 (23.42) & \textbf{95.47} (5.28) & 84.31 (15.55) & 94.77 (5.56) & \textcolor{green!50!black}{+21.59} \\
+Replay\_T & 51.59 (26.21) & 70.55 (22.80) & \textbf{88.73} (7.64) & 88.49 (8.15) & \textcolor{green!50!black}{+37.14} \\
+Restore\_T & 78.20 (18.26) & 82.86 (14.56) & \textbf{89.90} (7.78) & 89.70 (7.99) & \textcolor{green!50!black}{+11.69} \\
+Recipient\_T & 63.83 (11.32) & 73.19 (8.48) & 76.64 (5.64) & \textbf{78.26} (5.77) & \textcolor{green!50!black}{+14.43} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 92.99 (1.97) & 92.99 (1.97) & 92.99 (1.97) & 92.99 (1.97) & 0.00 \\
+Joint & 91.93 (2.28) & 91.93 (2.28) & 91.93 (2.28) & 91.93 (2.28) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the invariance test set with $d=64$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-invariance-d64}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 96.32 (1.49) & \textbf{96.99} (1.88) & 90.31 (6.77) & 92.89 (4.61) & +0.67 \\
+Joint & \textbf{86.17} (9.86) & 83.06 (10.51) & 76.80 (13.59) & 78.94 (11.28) & -3.11 \\
+Replay\_T & 98.30 (1.31) & \textbf{98.60} (1.08) & 93.50 (6.06) & 95.50 (3.54) & +0.31 \\
+Restore\_T & 99.91 (0.19) & \textbf{99.97} (0.11) & 99.81 (0.27) & 99.88 (0.28) & +0.06 \\
+Recipient\_T & 67.16 (6.33) & \textbf{67.37} (6.70) & 63.92 (6.98) & 65.13 (7.96) & +0.21 \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 94.59 (1.57) & 94.59 (1.57) & 94.59 (1.57) & 94.59 (1.57) & 0.00 \\
+Joint & 92.85 (2.43) & 92.85 (2.43) & 92.85 (2.43) & 92.85 (2.43) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+%%%%%%% dim = 128 %%%%%%%
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the controlled test set with $d=128$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-controlled-d128}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 98.94 (1.07) & \textbf{99.43} (0.55) & 99.26 (0.93) & 99.33 (0.75) & +0.49 \\
+Joint & 73.11 (23.81) & \textbf{98.35} (1.48) & 82.19 (16.65) & 98.27 (2.10) & \textcolor{green!50!black}{+25.24} \\
+Replay\_T & 72.60 (20.46) & 83.26 (15.20) & 95.59 (1.95) & \textbf{96.28} (1.76) & \textcolor{green!50!black}{+23.67} \\
+Restore\_T & 86.98 (11.86) & 90.17 (8.47) & \textbf{93.71} (5.47) & 93.07 (5.20) & \textcolor{green!50!black}{+6.74} \\
+Recipient\_T & 71.89 (10.96) & 77.99 (6.14) & 80.19 (4.64) & \textbf{81.42} (4.16) & \textcolor{green!50!black}{+9.53} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 95.02 (1.56) & 95.02 (1.56) & 95.02 (1.56) & 95.02 (1.56) & 0.00 \\
+Joint & 92.01 (2.08) & 92.01 (2.08) & 92.01 (2.08) & 92.01 (2.08) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the sensitive test set with $d=128$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-sensitive-d128}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 99.27 (1.03) & \textbf{99.30} (1.20) & 98.64 (1.31) & 98.91 (1.10) & +0.03 \\
+Joint & 77.93 (20.16) & \textbf{95.94} (4.80) & 83.95 (15.45) & 95.39 (4.74) & \textcolor{green!50!black}{+18.01} \\
+Replay\_T & 74.74 (18.26) & 82.60 (14.91) & \textbf{94.07} (3.06) & 94.06 (3.51) & \textcolor{green!50!black}{+19.33} \\
+Restore\_T & 88.18 (10.92) & 90.74 (8.29) & \textbf{94.00} (5.38) & 93.37 (5.37) & \textcolor{green!50!black}{+5.82} \\
+Recipient\_T & 73.81 (9.06) & 77.99 (6.46) & 80.37 (4.81) & \textbf{80.82} (4.91) & \textcolor{green!50!black}{+7.01} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 93.09 (1.93) & 93.09 (1.93) & 93.09 (1.93) & 93.09 (1.93) & 0.00 \\
+Joint & 91.04 (2.59) & 91.04 (2.59) & 91.04 (2.59) & 91.04 (2.59) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the invariance test set with $d=128$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-invariance-d128}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 94.36 (3.28) & \textbf{96.66} (2.18) & 91.16 (5.69) & 93.93 (3.94) & \textcolor{green!50!black}{+2.30} \\
+Joint & 82.44 (9.91) & \textbf{82.73} (11.08) & 81.20 (12.94) & 82.14 (11.41) & +0.29 \\
+Replay\_T & 96.35 (2.57) & \textbf{97.95} (1.49) & 94.17 (4.50) & 96.06 (2.90) & \textcolor{green!50!black}{+1.60} \\
+Restore\_T & 99.86 (0.19) & 99.91 (0.19) & 99.88 (0.20) & \textbf{99.95} (0.10) & +0.09 \\
+Recipient\_T & 72.42 (6.12) & \textbf{74.06} (5.40) & 71.81 (7.24) & 74.02 (6.23) & \textcolor{green!60!black}{+1.64} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 97.91 (0.90) & 97.91 (0.90) & 97.91 (0.90) & 97.91 (0.90) & 0.00 \\
+Joint & 96.37 (2.21) & 96.37 (2.21) & 96.37 (2.21) & 96.37 (2.21) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+
+
+
+
+%%%%%%% dim = 256 %%%%%%%
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the controlled test set with $d=256$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-controlled-d256}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 99.35 (0.69) & 99.36 (0.70) & 98.94 (1.10) & \textbf{99.43} (0.73) & +0.09 \\
+Joint & 70.49 (25.35) & \textbf{98.40} (1.39) & 77.95 (18.74) & 98.31 (1.58) & \textcolor{green!50!black}{+27.90} \\
+Replay\_T & 81.53 (13.04) & 88.58 (8.10) & 96.07 (1.33) & \textbf{96.54} (1.47) & \textcolor{green!50!black}{+15.01} \\
+Restore\_T & 92.74 (4.25) & 94.36 (3.07) & \textbf{96.10} (2.33) & 95.10 (2.78) & \textcolor{green!50!black}{+3.36} \\
+Recipient\_T & 76.25 (9.77) & 80.81 (5.65) & 82.51 (4.32) & \textbf{84.11} (3.87) & \textcolor{green!50!black}{+7.86} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 95.24 (1.30) & 95.24 (1.30) & 95.24 (1.30) & 95.24 (1.30) & 0.00 \\
+Joint & 93.47 (2.66) & 93.47 (2.66) & 93.47 (2.66) & 93.47 (2.66) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the sensitive test set with $d=256$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-sensitive-d256}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & \textbf{99.19} (0.98) & 98.93 (2.09) & 98.39 (1.56) & 98.51 (2.32) & -0.25 \\
+Joint & 78.17 (19.91) & \textbf{95.07} (5.89) & 81.86 (17.04) & 94.84 (6.12) & \textcolor{green!50!black}{+16.90} \\
+Replay\_T & 84.35 (10.82) & 88.24 (8.29) & \textbf{95.41} (2.22) & 94.93 (3.98) & \textcolor{green!50!black}{+11.06} \\
+Restore\_T & 93.20 (3.70) & 94.48 (2.86) & \textbf{96.25} (2.18) & 95.47 (2.72) & \textcolor{green!50!black}{+3.05} \\
+Recipient\_T & 77.71 (7.60) & 80.02 (5.99) & 81.44 (4.64) & \textbf{82.10} (4.89) & \textcolor{green!50!black}{+4.40} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 93.33 (1.53) & 93.33 (1.53) & 93.33 (1.53) & 93.33 (1.53) & 0.00 \\
+Joint & 91.73 (2.31) & 91.73 (2.31) & 91.73 (2.31) & 91.73 (2.31) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Addition results on the invariance test set with $d=256$. Values are mean accuracy and standard deviation across 27 layer configurations ($L_C=16,\ldots,22$, $L_T=18,\ldots,23$, $L_C<L_T$).}
+\label{tab:addition-invariance-d256}
+\begin{tabular}{lrrrrr}
+\toprule
+Metric & SDAS & GDAS02 & GDAS20 & GDAS22 & Margin \\
+\midrule
+\multicolumn{6}{c}{\textbf{C intervention}} \\
+\midrule
+IIA & 89.37 (12.24) & \textbf{93.63} (5.63) & 86.99 (9.14) & 90.58 (7.57) & \textcolor{green!50!black}{+4.26} \\
+Joint & 74.46 (16.49) & \textbf{76.19} (12.88) & 69.96 (14.57) & 74.59 (13.07) & \textcolor{green!50!black}{+1.73} \\
+Replay\_T & 92.73 (9.19) & \textbf{95.77} (4.67) & 90.29 (8.23) & 93.41 (6.23) & \textcolor{green!50!black}{+3.04} \\
+Restore\_T & 99.99 (0.05) & 99.97 (0.08) & 99.99 (0.05) & 99.98 (0.07) & 0.00 \\
+Recipient\_T & 65.92 (11.26) & \textbf{69.99} (6.79) & 64.94 (10.54) & 68.19 (7.90) & \textcolor{green!50!black}{+4.07} \\
+\midrule
+\multicolumn{6}{c}{\textbf{T intervention}} \\
+\midrule
+IIA & 98.17 (2.13) & 98.17 (2.13) & 98.17 (2.13) & 98.17 (2.13) & 0.00 \\
+Joint & 97.21 (2.87) & 97.21 (2.87) & 97.21 (2.87) & 97.21 (2.87) & 0.00 \\
+\bottomrule
+\end{tabular}
+\end{table*}
