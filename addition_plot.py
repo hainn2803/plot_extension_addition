@@ -1,4 +1,4 @@
-"""Per-layer PLOT native or PCA support for the Addition controlled-pair pipeline.
+"""Two-stage PLOT native or PCA support for the Addition controlled-pair pipeline.
 
 Adapted from jchang153/causal-abstractions-ot, experiments/mcqa/mcqa_experiment/
 {metrics,signatures,sites,ot}.py. We localize within each candidate layer at
@@ -84,6 +84,16 @@ def fit_plot(hidden_size, block_size, logits_for, labels, *,
     [H] and returns [N,10]. If mask_batch_size > 1 it takes [K,H] and returns
     [K,N,10] even when the last chunk has just one site. Masks are CPU floats.
     """
+    cost = plot_cost(hidden_size, block_size, logits_for, labels, signature_mode, mask_batch_size)
+    return {
+        "hidden_size": hidden_size, "block_size": block_size,
+        "epsilon": epsilon, "beta": beta, "signature_mode": signature_mode,
+        "cost": cost, "transport": _transport(cost, epsilon, beta),
+    }
+
+
+def plot_cost(hidden_size, block_size, logits_for, labels, signature_mode, mask_batch_size=1):
+    """TRAIN signature costs for a full layer (one block) or its feature blocks."""
     if signature_mode not in ("family_label_delta_norm", "transition_label_delta_norm"):
         raise ValueError(f"Unknown PLOT signature mode: {signature_mode}")
     if min(hidden_size, block_size, mask_batch_size) < 1:
@@ -132,12 +142,34 @@ def fit_plot(hidden_size, block_size, logits_for, labels, *,
             cost[row, start:stop] += (neural - abstract).square().sum(-1).mean(-1)
             cost[1 - row, start:stop] += neural.square().sum(-1).mean(-1)
 
-    return {
-        "hidden_size": hidden_size, "block_size": block_size,
-        "epsilon": epsilon, "beta": beta,
-        "signature_mode": signature_mode,
-        "cost": cost, "transport": _transport(cost, epsilon, beta),
-    }
+    return cost
+
+
+def coarse_shortlist(layers, cost, epsilon, betas, top_k, full_layer_iia):
+    """Choose one UOT beta by CAL, retaining its full top-k per row for Stage B."""
+    if cost.shape != (2, len(layers)) or not layers or top_k < 1 or not betas:
+        raise ValueError("Invalid coarse layer grid")
+    scores, trials = {}, []
+    for beta in betas:
+        mass = _transport(cost, epsilon, beta)
+        shortlist, best = {}, []
+        for var, row in zip(_VARIABLES, mass):
+            order = row.argsort(descending=True, stable=True)[:top_k]
+            shortlist[var] = [layers[i] for i in order.tolist()]
+            for layer in shortlist[var]:
+                if (var, layer) not in scores:
+                    score = float(full_layer_iia(var, layer))
+                    if not 0 <= score <= 1:
+                        raise ValueError("Invalid full-layer CAL IIA")
+                    scores[var, layer] = score
+            best.append(max(scores[var, layer] for layer in shortlist[var]))
+        trials.append(dict(beta=beta, transport=mass.tolist(), shortlist=shortlist,
+                           mean_best_cal_iia=sum(best) / len(best)))
+    winner = max(trials, key=lambda t: t["mean_best_cal_iia"])
+    return dict(layers=layers, cost=cost.tolist(), epsilon=epsilon, trials=trials,
+                full_layer_cal=[dict(variable=v, layer=l, cal_iia=x)
+                                for (v, l), x in scores.items()],
+                selected_beta=winner["beta"], shortlist=winner["shortlist"])
 
 
 def plot_candidates(fit, var, top_ks=(4,), strengths=(0.5, 1., 2., 4., 8., 16.)):

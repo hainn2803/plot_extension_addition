@@ -18,7 +18,7 @@ from addition_pipeline_utils import (
     read_json, write_csv, write_json,
 )
 from addition_pca import layer_pca
-from addition_plot import fit_plot, plot_candidates
+from addition_plot import coarse_shortlist, fit_plot, plot_candidates, plot_cost
 from addition_train_standard_grid import (
     METRIC_VERSION, build_factual_c_bank, fit_c_readout, free_y_accuracy,
 )
@@ -132,8 +132,8 @@ def donors(model, bank, layer, batch_size):
 
 
 @torch.no_grad()
-def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, components=None):
-    """Match feature block effects on TRAIN. Calibrate soft swaps on complete numeric Y."""
+def plot_inputs(model, tokenizer, rows, banks, prefix, layer, args, seed, components=None):
+    """Use the same TRAIN examples and digit projection at both resolutions."""
     hidden = model.config.hidden_size if components is None else components.shape[1]
     device_components = None if components is None else components.to(model.device)
     bs = args.eval_batch_size
@@ -168,10 +168,41 @@ def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, compone
             chunks.append(logits[:, 0, digits].cpu())
         return torch.cat(chunks)
 
+    return hidden, logits_for, labels, indices
+
+
+@torch.no_grad()
+def localize_layers(model, tokenizer, rows, banks, prefix, layers, args, seed):
+    # Stage A always uses the entire residual stream, even for PCA runs.
+    columns = []
+    for layer in layers:
+        hidden, logits_for, labels, _ = plot_inputs(
+            model, tokenizer, rows, banks, prefix, layer, args, seed)
+        columns.append(plot_cost(hidden, hidden, logits_for, labels, args.plot_signature_mode))
+        del logits_for
+
+    identity = torch.eye(model.config.hidden_size, device=model.device)
+    def full_layer_iia(var, layer):
+        bank = banks[var]["validation"]
+        source = donors(model, bank, layer, args.eval_batch_size)
+        return free_y_accuracy(model, tokenizer, bank, source, identity, layer,
+                               args.eval_batch_size, args.generation_cap)
+
+    return coarse_shortlist(layers, torch.cat(columns, dim=1), args.plot_layer_epsilon,
+                            args.plot_layer_betas, args.plot_layer_top_k, full_layer_iia)
+
+
+@torch.no_grad()
+def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, components=None,
+               targets=VARIABLES):
+    """Fit joint TRAIN block costs, calibrate only shortlisted variables."""
+    bs = args.eval_batch_size
+    hidden, logits_for, labels, indices = plot_inputs(
+        model, tokenizer, rows, banks, prefix, layer, args, seed, components)
     fit = fit_plot(hidden, args.plot_block_size, logits_for, labels,
                    epsilon=args.plot_epsilon, beta=args.plot_beta,
                    signature_mode=args.plot_signature_mode)
-    for var in VARIABLES:
+    for var in targets:
         bank = banks[var]["validation"]
         source = donors(model, bank, layer, bs)
         history = []
@@ -225,20 +256,32 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
     if path.exists() and read_json(path) != manifest:
         raise ValueError(f"Run settings changed for {root}. Choose another --result-root.")
     write_json(path, manifest)
+    shortlist = {v: layers for v in VARIABLES}
+    if method == "plot":
+        coarse_path = root / "coarse_layers.json"
+        if not coarse_path.exists():
+            coarse = localize_layers(model, tokenizer, rows, banks, prefix, layers, args, seed)
+            write_json(coarse_path, coarse)
+        shortlist = read_json(coarse_path)["shortlist"]
+        print(f"[plot seed {seed}] Stage A UOT {shortlist}", flush=True)
     summary = []
     for layer in layers:
+        targets = [v for v in VARIABLES if layer in shortlist[v]]
+        if not targets:
+            continue
         print(f"[{method} seed {seed}] layer {layer}", flush=True)
-        paths = {v: handle_paths(root, v, layer) for v in VARIABLES}
+        paths = {v: handle_paths(root, v, layer) for v in targets}
         components = None
         basis_info = {"feature_basis": args.feature_basis}
         if args.feature_basis == "pca":
             components, fingerprint = layer_pca(model, banks, layer, manifest, root)
             basis_info.update(pca_rank=args.pca_rank, pca_sha256=fingerprint)
         if method == "plot" and not all(p[0].exists() for p in paths.values()):
-            for var, ckpt in train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, components):
+            for var, ckpt in train_plot(model, tokenizer, rows, banks, prefix, layer, args,
+                                        seed, components, targets):
                 if not paths[var][0].exists():
                     save_tensor(paths[var][0], dict(ckpt, **basis_info))
-        for var in VARIABLES:
+        for var in targets:
             handle, probe = paths[var]
             if method == "dbm" and not handle.exists():
                 ckpt = train_dbm(

@@ -24,6 +24,24 @@ class PlotTests(unittest.TestCase):
             return b
         return b + 3 + mask[..., 0 if var == "C" else 4, None, None] * (t - b)
 
+    def test_uot_ranks_actual_layer_ids_and_deduplicates_cal(self):
+        from addition_plot import coarse_shortlist
+
+        layers = [2, 5, 7, 8, 10, 11, 14, 17]
+        cost = torch.tensor([list(range(8)), list(reversed(range(8)))])
+        calls = []
+        def score(var, layer):
+            calls.append((var, layer))
+            return 0.5
+
+        result = coarse_shortlist(layers, cost, 0.5, [0.1, 0.3, 1., 3.], 6, score)
+        self.assertEqual(result["shortlist"], {"C": layers[:6], "T": layers[::-1][:6]})
+        self.assertEqual(len(calls), 12)
+        self.assertEqual(result["selected_beta"], 0.1)
+        masses = torch.tensor(result["trials"][0]["transport"])
+        torch.testing.assert_close(masses.sum(1), torch.full((2,), 0.5))
+        self.assertGreater(masses.sum(0).std().item(), 0.01)
+
     def test_default_soft_support_matches_das64(self):
         from addition_mask_pipeline import parse_args
 

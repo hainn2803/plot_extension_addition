@@ -126,7 +126,8 @@ class MaskPipelineTest(unittest.TestCase):
             generation.write_jsonl(test_rows, root / "test.jsonl")
             pipeline.main(argv + ["--stage", "eval"])
             for method in ("plot", "dbm"):
-                run = root / f"{method}_seed_0"
+                run = pipeline.run_dir(pipeline.parse_args(argv), method, 0)
+                self.assertEqual((run / "coarse_layers.json").exists(), method == "plot")
                 choice = json.loads((run / f"selected_layers_{method}.json").read_text())
                 self.assertEqual(choice["layers"], {"C": [0], "T": [0, 1]})
                 self.assertEqual(choice["pairs"], [{"C_layer": 0, "T_layer": 1}])
@@ -154,6 +155,19 @@ class MaskPipelineTest(unittest.TestCase):
                             self.assertEqual(transfer["Y_after_C_recipient_different"], 1.0)
                             self.assertIn("T_after_C_recipient_different", transfer)
                             self.assertIn("Joint_T_Y_after_C_recipient_different", transfer)
+
+            # Restrict each row to one layer. Stage B must not silently
+            # produce extra handles for a variable outside its shortlist.
+            import csv
+            small = root / "top1"
+            pipeline.main(argv + ["--stage", "train", "--methods", "plot",
+                                  "--plot-layer-top-k", "1", "--result-root", str(small)])
+            folder = small / "plot_uot_seed_0"
+            coarse = json.loads((folder / "coarse_layers.json").read_text())
+            self.assertEqual(len(coarse["trials"]), 4)
+            with (folder / "summary.csv").open() as f:
+                fitted = [(r["variable"], int(r["layer"])) for r in csv.DictReader(f)]
+            self.assertCountEqual(fitted, [(v, coarse["shortlist"][v][0]) for v in ("C", "T")])
 
             def artifacts():
                 files = [*root.rglob("*.pt"), *root.rglob("metrics.json")]

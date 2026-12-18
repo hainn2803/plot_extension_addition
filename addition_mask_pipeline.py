@@ -11,7 +11,8 @@ from addition_select_promising_layers import rows_from_csv, select_standard
 
 
 def run_dir(args, method, seed):
-    return args.result_root / f"{method}_seed_{seed}"
+    folder = "plot_uot" if method == "plot" else method
+    return args.result_root / f"{folder}_seed_{seed}"
 
 
 def check_basis(args, manifest):
@@ -33,7 +34,18 @@ def select_layers(args, method):
         if reference is not None and reference != manifest:
             raise ValueError("Cannot pool different layer grids, training settings or data across seeds")
         reference = manifest
-        expected = {(v, layer) for v in ("C", "T") for layer in manifest["layers"]}
+        if method == "plot":
+            coarse = read_json(root / "coarse_layers.json")
+            shortlist = coarse["shortlist"]
+            n = min(len(manifest["layers"]), manifest["params"]["plot_layer_top_k"])
+            if coarse["layers"] != manifest["layers"] or any(
+                len(shortlist[v]) != n or len(set(shortlist[v])) != n
+                or not set(shortlist[v]).issubset(manifest["layers"]) for v in ("C", "T")
+            ):
+                raise ValueError(f"Invalid UOT shortlist in {root}")
+        else:
+            shortlist = {v: manifest["layers"] for v in ("C", "T")}
+        expected = {(v, layer) for v in ("C", "T") for layer in shortlist[v]}
         for row in rows_from_csv(root / "summary.csv"):
             key = row["variable"], int(row["layer"])
             score = float(row["cal_iia"])
@@ -48,7 +60,10 @@ def select_layers(args, method):
             raise ValueError(f"Incomplete CAL sweep in {root}: missing {sorted(expected)}")
 
     summary = [dict(variable=v, layer=layer, cal_iia=mean(values), n_seeds=len(values))
-               for (v, layer), values in sorted(scores.items())]
+               for (v, layer), values in sorted(scores.items()) if len(values) == len(args.seeds)]
+    common = {v: [r["layer"] for r in summary if r["variable"] == v] for v in ("C", "T")}
+    if not all(common.values()):
+        raise ValueError(f"No common shortlisted layers across seeds: {common}")
     choice = select_standard(summary, args.threshold_pct)
     if not choice["pairs"]:
         raise ValueError(f"{method}: no C<T pairs within {args.threshold_pct} pp. "
@@ -56,6 +71,9 @@ def select_layers(args, method):
     choice.update(method=method, seeds=args.seeds, threshold_pct=args.threshold_pct,
                   calibration_split="validation", selection_source="mean_controlled_cal_iia",
                   evaluated_layers=reference["layers"])
+    if method == "plot":
+        choice.update(coarse_search_layers=reference["layers"], common_shortlist=common,
+                      evaluated_layers=sorted(set(common["C"] + common["T"])))
     for seed in args.seeds:
         root = run_dir(args, method, seed)
         write_csv(root / "cal_mean.csv", summary)
@@ -113,6 +131,11 @@ def parse_args(argv):
     dbm.add_argument("--lr", type=float, default=0.01)
     dbm.add_argument("--dbm-regularization", type=float, default=0.)
     plot = p.add_argument_group("PLOT")
+    plot.add_argument("--plot-layer-top-k", type=int, default=6,
+                      help="Stage A UOT layer shortlist size per variable")
+    plot.add_argument("--plot-layer-epsilon", type=float, default=0.5)
+    plot.add_argument("--plot-layer-betas", type=float, nargs="+", default=[0.1, 0.3, 1., 3.],
+                      help="Stage A neural KL penalties selected by full-layer CAL IIA")
     plot.add_argument("--plot-block-size", type=int, default=16)
     plot.add_argument("--plot-top-k", nargs="+", type=int, default=[4])
     plot.add_argument("--plot-strengths", nargs="+", type=float, default=[0.5, 1., 2., 4., 8., 16.])
@@ -140,6 +163,9 @@ def parse_args(argv):
     if min(args.train_batch_size, args.eval_batch_size, args.generation_cap, args.max_new_tokens,
            args.epochs, args.invariance_size, args.plot_block_size, *args.plot_top_k) < 1:
         p.error("Sizes, epochs and top-k must be positive")
+    if args.plot_layer_top_k < 1 or not all(
+            0 < x < float("inf") for x in (args.plot_layer_epsilon, *args.plot_layer_betas)):
+        p.error("Stage A requires positive top-k, epsilon and finite positive betas")
     if args.plot_train_size < 0:
         p.error("--plot-train-size cannot be negative")
     return args

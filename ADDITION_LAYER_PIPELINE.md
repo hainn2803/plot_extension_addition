@@ -396,8 +396,8 @@ other jobs are running. Wait for both tasks before selecting layers.
 
 ```bash
 basis=native  # Set to pca to use the default rank of 512.
-opts=(--result-root results_plot_b16_k4 --feature-basis "$basis")
-export MASK_CACHE_ROOT="results_plot_b16_k4/cache_${basis}"
+opts=(--result-root results_plot_uot64 --feature-basis "$basis")
+export MASK_CACHE_ROOT="results_plot_uot64/cache_${basis}"
 sbatch --wait --array=0,1 run_addition_masks.slurm train "${opts[@]}" &&
 python addition_mask_pipeline.py --stage select --methods plot --seeds 0 1 --threshold-pct 3 "${opts[@]}" &&
 sbatch --array=0,1 run_addition_masks.slurm eval "${opts[@]}"
@@ -442,9 +442,20 @@ includes U, so TEST uses the standard evaluator without refitting PCA.
   temperature annealed from 1 to 0.01. The optional mean-gate penalty
   `--dbm-regularization` defaults to 0. The best epoch is chosen by
   controlled numeric CAL IIA with the hard mask (logit > 0).
-- **PLOT** uses native or PCA blocks at the common answer-prefix token.
-  Instead of upstream token/layer pruning, every layer enters the same CAL
-  sweep as DBM. At each layer, compare intervention effects on **both**
+- **PLOT Stage A** treats each requested layer as one full residual-stream
+  site at the answer-prefix token, including for PCA runs. Compute a joint
+  2 x L cost matrix using full-layer swaps on controlled TRAIN. For each
+  `--plot-layer-betas` value (0.1, 0.3, 1, 3), solve one-sided UOT with
+  `--plot-layer-epsilon 0.5`. Rank each row by descending mass and keep
+  `--plot-layer-top-k 6` layers per variable (or all if fewer). For each
+  beta, average the best full-layer CAL IIA for C and the best for T.
+  Choose the highest mean, breaking ties by beta input order. Unlike
+  single-winner localization, **retain the entire winning shortlist** for
+  each variable. Inspect `coarse_layers.json` for costs, couplings, scores,
+  and per-beta shortlists. Layer ties follow ascending layer ID.
+- **PLOT Stage B** fits feature blocks only on the union of those lists.
+  Each variable gets a handle and readout only on its own shortlist.
+  At each such layer compare intervention effects on **both**
   controlled families to the C/T one-hot changes via squared distances
   and balanced entropic OT. A swap of the other variable has zero abstract
   effect. Only the tens digit can change, so signatures use its ten logits.
@@ -457,7 +468,7 @@ includes U, so TEST uses the standard evaluator without refitting PCA.
   scales them by a strength chosen from 0.5/1/2/4/8/16 per variable and
   layer by controlled CAL IIA. This matches DAS d=64 in support size
   while retaining soft gates. Smaller or partial blocks can reduce support
-  for custom ranks. To reproduce the previous sweep, pass
+  for custom ranks. To use the old Stage B grid, pass
   `--plot-block-size 64 --plot-top-k 1 2 4 --plot-strengths 0.5 1 2 4`.
   Optional `--plot-beta` switches to one-sided UOT, preserving truncated
   mass. Full-train OT is deterministic across seeds given identical logits.
@@ -468,6 +479,10 @@ includes U, so TEST uses the standard evaluator without refitting PCA.
   source-minus-base update everywhere. PLOT weights can exceed one, and
   restoring a soft handle means applying that same weighted patch with
   clean T as donor. It need not completely reset the selected coordinates.
+- PLOT checks each seed against its own UOT shortlist, then intersects
+  shortlists per variable across seeds. A layer present on only some seeds
+  cannot contribute to the mean. An empty intersection raises an error.
+  DBM keeps its original exhaustive sweep.
 - Each method independently averages free-generation CAL numeric IIA across
   the requested seeds per variable and layer, then uses `select_standard`
   to keep layers within the threshold of their respective maximum. The
@@ -481,7 +496,9 @@ includes U, so TEST uses the standard evaluator without refitting PCA.
   For both new methods **only different-value recipients** are sampled
   for T replay and C direct transfer. Existing DAS schedules are unchanged.
 
-Under `results_addition_masks/{method}_seed_{seed}/`, see `summary.csv`
+PLOT writes to `plot_uot_seed_{seed}/` under the active result root,
+separate from earlier `plot_seed_{seed}/` sweeps. DBM still uses
+`dbm_seed_{seed}/`. In each directory see `summary.csv`
 for per-layer CAL IIA, `cal_mean.csv` and `selected_layers_{method}.json`
 for selection, and `eval_configs_all_*/{config_summary,all_config_metrics}.csv`
 or `eval_configs_all_*/T_L*__C_L*/metrics.json` for TEST. Reruns reuse
