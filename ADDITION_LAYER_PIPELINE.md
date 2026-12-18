@@ -388,6 +388,21 @@ selection even when evaluating just one of these seeds. Use
 `--threshold-pct 3` at selection for a three-point window. Do not run
 `--stage all` independently per seed if you want a common grid.
 
+### Separate PLOT runs with 64 active coordinates
+
+Keep earlier sweeps intact by using a fresh result root at every stage.
+For seeds 0 and 1, submit only PLOT tasks. Use separate cache roots if
+other jobs are running. Wait for both tasks before selecting layers.
+
+```bash
+basis=native  # Set to pca to use the default rank of 512.
+opts=(--result-root results_plot_b16_k4 --feature-basis "$basis")
+export MASK_CACHE_ROOT="results_plot_b16_k4/cache_${basis}"
+sbatch --wait --array=0,1 run_addition_masks.slurm train "${opts[@]}" &&
+python addition_mask_pipeline.py --stage select --methods plot --seeds 0 1 --threshold-pct 3 "${opts[@]}" &&
+sbatch --array=0,1 run_addition_masks.slurm eval "${opts[@]}"
+```
+
 ### Optional PCA features for both methods
 
 Use the same basis and rank flags at all stages. Native remains the default.
@@ -408,7 +423,7 @@ The optional PLOT subsampling cap applies to signature estimation only.
 A rank above the available centered rank raises an error.
 
 DBM learns one gate per retained PC. PLOT uses contiguous groups of PCs
-ordered by decreasing variance, so rank 512 and block width 64 give eight
+ordered by decreasing variance, so rank 512 and block width 16 give 32
 candidate blocks. The PCA rank is separate from the activated support.
 The patch adds U diag(gate) U^T times the donor minus base state. This
 preserves the complement of the retained PCs. Each saved Q already
@@ -436,9 +451,15 @@ includes U, so TEST uses the standard evaluator without refitting PCA.
   The tokenizer must encode digits individually. The default family means
   can cancel for opposite digit changes. To subdivide by ordered digit
   transitions use `--plot-signature-mode transition_label_delta_norm`.
-  Defaults are 64 coordinates per block, epsilon 1, top-k 1/2/4, strengths
-  0.5/1/2/4. The last two are chosen per variable/layer by controlled CAL
-  IIA. Optional `--plot-beta` switches to one-sided UOT, preserving truncated
+  Defaults are 16 coordinates per block, epsilon 1 and fixed top-k 4.
+  Native (2304) and PCA (512) both select 64 coordinates per variable.
+  Balanced OT renormalizes the four selected masses to sum to one, then
+  scales them by a strength chosen from 0.5/1/2/4/8/16 per variable and
+  layer by controlled CAL IIA. This matches DAS d=64 in support size
+  while retaining soft gates. Smaller or partial blocks can reduce support
+  for custom ranks. To reproduce the previous sweep, pass
+  `--plot-block-size 64 --plot-top-k 1 2 4 --plot-strengths 0.5 1 2 4`.
+  Optional `--plot-beta` switches to one-sided UOT, preserving truncated
   mass. Full-train OT is deterministic across seeds given identical logits.
   Readouts and TEST sampling remain seeded. A positive `--plot-train-size`
   caps the training rows per family via seeded sampling without replacement.

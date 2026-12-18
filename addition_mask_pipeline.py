@@ -113,9 +113,9 @@ def parse_args(argv):
     dbm.add_argument("--lr", type=float, default=0.01)
     dbm.add_argument("--dbm-regularization", type=float, default=0.)
     plot = p.add_argument_group("PLOT")
-    plot.add_argument("--plot-block-size", type=int, default=64)
-    plot.add_argument("--plot-top-k", nargs="+", type=int, default=[1, 2, 4])
-    plot.add_argument("--plot-strengths", nargs="+", type=float, default=[0.5, 1., 2., 4.])
+    plot.add_argument("--plot-block-size", type=int, default=16)
+    plot.add_argument("--plot-top-k", nargs="+", type=int, default=[4])
+    plot.add_argument("--plot-strengths", nargs="+", type=float, default=[0.5, 1., 2., 4., 8., 16.])
     plot.add_argument("--plot-epsilon", type=float, default=1.)
     plot.add_argument("--plot-beta", type=float, help="Optional neural KL penalty for one-sided UOT")
     plot.add_argument("--plot-signature-mode", default="family_label_delta_norm",

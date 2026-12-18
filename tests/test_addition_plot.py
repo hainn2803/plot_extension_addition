@@ -24,6 +24,27 @@ class PlotTests(unittest.TestCase):
             return b
         return b + 3 + mask[..., 0 if var == "C" else 4, None, None] * (t - b)
 
+    def test_default_soft_support_matches_das64(self):
+        from addition_mask_pipeline import parse_args
+
+        for flags, width in [([], 2304), (["--feature-basis", "pca"], 512)]:
+            args = parse_args(flags)
+            self.assertEqual((args.plot_block_size, args.plot_top_k), (16, [4]))
+            self.assertEqual(args.plot_strengths, [0.5, 1., 2., 4., 8., 16.])
+            mass = torch.arange(1, width // 16 + 1, dtype=torch.float64)
+            fit = dict(hidden_size=width, block_size=args.plot_block_size,
+                       transport=torch.stack([mass, mass.flip(0)]) / (2 * mass.sum()),
+                       signature_mode=args.plot_signature_mode,
+                       epsilon=args.plot_epsilon, beta=args.plot_beta)
+            for var in ("C", "T"):
+                candidates = list(plot_candidates(fit, var))
+                self.assertEqual([m["strength"] for _, m in candidates], args.plot_strengths)
+                for gate, meta in candidates:
+                    self.assertEqual(meta["top_k"], 4)
+                    self.assertEqual(int(gate.count_nonzero()), 64)
+                    self.assertEqual(gate[gate > 0].unique().numel(), 4)
+                    self.assertAlmostEqual(float(gate[::16].sum()), meta["strength"], places=5)
+
     def test_joint_matching_with_zero_effect_on_other_bank(self):
         fit = fit_plot(5, 2, self._logits, self.labels)
         torch.testing.assert_close(fit["cost"], torch.tensor([[0., 1., 2.], [2., 1., 0.]]))

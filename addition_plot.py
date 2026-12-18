@@ -140,7 +140,7 @@ def fit_plot(hidden_size, block_size, logits_for, labels, *,
     }
 
 
-def plot_candidates(fit, var, top_ks=(1, 2, 4), strengths=(0.5, 1., 2., 4.)):
+def plot_candidates(fit, var, top_ks=(4,), strengths=(0.5, 1., 2., 4., 8., 16.)):
     """Yield soft feature gates for calibration, keeping transport ties stable."""
     mass = fit["transport"][_VARIABLES.index(var)]
     order = mass.argsort(descending=True, stable=True)
