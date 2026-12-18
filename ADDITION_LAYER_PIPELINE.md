@@ -388,6 +388,32 @@ selection even when evaluating just one of these seeds. Use
 `--threshold-pct 3` at selection for a three-point window. Do not run
 `--stage all` independently per seed if you want a common grid.
 
+### Optional PCA features for both methods
+
+Use the same basis and rank flags at all stages. Native remains the default.
+Example with seeds 0 and 1 and the three-point CAL window (Bash):
+
+```bash
+basis=(--feature-basis pca --pca-rank 512)
+sbatch --wait --array=0,1,5,6 run_addition_masks.slurm train "${basis[@]}" &&
+python addition_mask_pipeline.py --stage select --seeds 0 1 --threshold-pct 3 "${basis[@]}" &&
+sbatch --array=0,1,5,6 run_addition_masks.slurm eval "${basis[@]}"
+```
+
+PCA runs go under `<result-root>/pca_r512/` (512 is the configurable
+default). At each layer the centered SVD uses the pooled base and source
+states in C_only and T_only TRAIN, with repetitions retained. The cache
+is shared across methods and seeds. No CAL or TEST examples enter PCA.
+The optional PLOT subsampling cap applies to signature estimation only.
+A rank above the available centered rank raises an error.
+
+DBM learns one gate per retained PC. PLOT uses contiguous groups of PCs
+ordered by decreasing variance, so rank 512 and block width 64 give eight
+candidate blocks. The PCA rank is separate from the activated support.
+The patch adds U diag(gate) U^T times the donor minus base state. This
+preserves the complement of the retained PCs. Each saved Q already
+includes U, so TEST uses the standard evaluator without refitting PCA.
+
 ### What is fitted and selected
 
 - Training and CAL use only model-correct `C_only` and `T_only` pairs from
@@ -395,13 +421,13 @@ selection even when evaluating just one of these seeds. Use
   files, or creates a controlled-only cache. Neither fitting nor selection
   needs the test file. The same frozen C/T linear readouts as SDAS are fit
   to each handle on factual controlled examples.
-- **DBM** learns one native-coordinate mask per variable and layer.
+- **DBM** learns one feature mask per variable and layer.
   It uses masked sequence CE on the whole numeric answer, AdamW with no
   weight decay, 20 epochs, batch 32, learning rate 0.01, and a sigmoid
   temperature annealed from 1 to 0.01. The optional mean-gate penalty
   `--dbm-regularization` defaults to 0. The best epoch is chosen by
   controlled numeric CAL IIA with the hard mask (logit > 0).
-- **PLOT** uses the native-block variant at the common answer-prefix token.
+- **PLOT** uses native or PCA blocks at the common answer-prefix token.
   Instead of upstream token/layer pruning, every layer enters the same CAL
   sweep as DBM. At each layer, compare intervention effects on **both**
   controlled families to the C/T one-hot changes via squared distances
@@ -417,7 +443,7 @@ selection even when evaluating just one of these seeds. Use
   Readouts and TEST sampling remain seeded. A positive `--plot-train-size`
   caps the training rows per family via seeded sampling without replacement.
 - No DAS fitting is applied to either baseline. Each saved matrix Q satisfies
-  `Q Q^T = diag(gate)`, so the existing evaluator implements the same
+  `Q Q^T = U diag(gate) U^T, with U = I for native`, so the existing evaluator implements the same
   source-minus-base update everywhere. PLOT weights can exceed one, and
   restoring a soft handle means applying that same weighted patch with
   clean T as donor. It need not completely reset the selected coordinates.

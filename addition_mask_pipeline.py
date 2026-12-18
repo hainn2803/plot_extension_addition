@@ -14,6 +14,12 @@ def run_dir(args, method, seed):
     return args.result_root / f"{method}_seed_{seed}"
 
 
+def check_basis(args, manifest):
+    if (manifest.get("feature_basis", "native") != args.feature_basis
+            or manifest.get("pca_rank") != args.pca_rank):
+        raise ValueError("Feature basis or PCA rank does not match training")
+
+
 def select_layers(args, method):
     """One common grid across requested seeds for this method, never average partial sweeps."""
     reference = None
@@ -21,6 +27,7 @@ def select_layers(args, method):
     for seed in args.seeds:
         root = run_dir(args, method, seed)
         manifest = read_json(root / "run_manifest.json")
+        check_basis(args, manifest)
         if manifest.pop("seed") != seed or manifest["method"] != method:
             raise ValueError(f"Wrong seed/method in {root}")
         if reference is not None and reference != manifest:
@@ -63,6 +70,7 @@ def evaluate(args, method, seed, loaded):
 
     root = run_dir(args, method, seed)
     manifest = read_json(root / "run_manifest.json")
+    check_basis(args, manifest)
     if (manifest["method"] != method or manifest["seed"] != seed
             or manifest["data"]["model"] != str(loaded[0].config._name_or_path)
             or args.generation_cap != manifest["generation_cap"]
@@ -86,6 +94,8 @@ def parse_args(argv):
     p.add_argument("--stage", choices=("all", "train", "select", "eval"), default="all")
     p.add_argument("--methods", nargs="+", choices=MASK_METHODS, default=list(MASK_METHODS))
     p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    p.add_argument("--feature-basis", choices=("native", "pca"), default="native")
+    p.add_argument("--pca-rank", type=int, help="PCs retained per layer (default 512 with PCA)")
     p.add_argument("--layers", default="all", help="all, comma-separated or half-open range e.g. 0:26")
     p.add_argument("--threshold-pct", type=float, default=5., help="CAL window in percentage points")
     p.add_argument("--result-root", type=Path, default=Path("results_addition_masks"))
@@ -113,6 +123,14 @@ def parse_args(argv):
     plot.add_argument("--plot-train-size", type=int, default=0,
                       help="Optional seed-specific cap per controlled TRAIN family (0 = all)")
     args = p.parse_args(argv)
+    if args.feature_basis == "pca":
+        if args.pca_rank is None:
+            args.pca_rank = 512
+        if args.pca_rank < 1:
+            p.error("--pca-rank must be positive")
+        args.result_root = args.result_root / f"pca_r{args.pca_rank}"
+    elif args.pca_rank is not None:
+        p.error("--pca-rank requires --feature-basis pca")
     if len(set(args.methods)) != len(args.methods):
         p.error("Provide each method only once")
     if min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds):

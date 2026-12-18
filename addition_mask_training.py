@@ -17,6 +17,7 @@ from addition_pipeline_utils import (
     count_layers, file_hash, handle_paths, load_checkpoint, parse_layers,
     read_json, write_csv, write_json,
 )
+from addition_pca import layer_pca
 from addition_plot import fit_plot, plot_candidates
 from addition_train_standard_grid import (
     METRIC_VERSION, build_factual_c_bank, fit_c_readout, free_y_accuracy,
@@ -131,9 +132,10 @@ def donors(model, bank, layer, batch_size):
 
 
 @torch.no_grad()
-def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
-    """Match native block effects on TRAIN. Calibrate soft swaps on complete numeric Y."""
-    hidden = model.config.hidden_size
+def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, components=None):
+    """Match feature block effects on TRAIN. Calibrate soft swaps on complete numeric Y."""
+    hidden = model.config.hidden_size if components is None else components.shape[1]
+    device_components = None if components is None else components.to(model.device)
     bs = args.eval_batch_size
     digits = digit_tokens(tokenizer, prefix)
     labels, sources, indices = {}, {}, {}
@@ -161,7 +163,8 @@ def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
             mini = {"teacher_input_ids": bank["base_input_ids"][ix],
                     "teacher_attention_mask": bank["base_attention_mask"][ix],
                     "intervention_positions": pos, "label_positions": pos[:, None]}
-            logits = run_mask_intervention(model, mini, sources[var][start:start+bs], gate, layer)
+            logits = run_mask_intervention(model, mini, sources[var][start:start+bs], gate, layer,
+                                           device_components)
             chunks.append(logits[:, 0, digits].cpu())
         return torch.cat(chunks)
 
@@ -174,7 +177,7 @@ def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
         history = []
         best_iia = -1
         for gate, meta in plot_candidates(fit, var, args.plot_top_k, args.plot_strengths):
-            basis = gate_to_basis(gate)
+            basis = gate_to_basis(gate, components)
             score = free_y_accuracy(model, tokenizer, bank, source, basis.to(model.device),
                                     layer, bs, args.generation_cap)
             if not 0 <= score <= 1:
@@ -186,7 +189,7 @@ def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
         yield var, {
             "method": "plot", "variable": var, "layer": layer, "seed": seed,
             "token_position": "answer_start", "metric_version": METRIC_VERSION,
-            "basis": gate_to_basis(best_gate), "gate": best_gate,
+            "basis": gate_to_basis(best_gate, components), "gate": best_gate,
             "subspace_dim": int((best_gate > 0).sum()), "selected": best_meta,
             "fit": fit, "history": history, "train_indices": indices,
             "validation_iia": best_iia, "validation_direct_iia": best_iia,
@@ -211,6 +214,11 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
         "generation_cap": args.generation_cap, "eval_batch_size": args.eval_batch_size,
         "metric_version": METRIC_VERSION, "params": {k: getattr(args, k) for k in params},
     }
+    if args.feature_basis == "pca":
+        manifest.update(feature_basis="pca", pca_rank=args.pca_rank,
+                        pca_revision=getattr(model.config, "_commit_hash", None),
+                        pca_train_sha256=hashlib.sha256(
+                            json.dumps(rows["train"], sort_keys=True).encode()).hexdigest())
     path = root / "run_manifest.json"
     if not path.exists() and (root / "trained_handles").exists():
         raise ValueError(f"Missing manifest for existing handles in {root}")
@@ -221,19 +229,28 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
     for layer in layers:
         print(f"[{method} seed {seed}] layer {layer}", flush=True)
         paths = {v: handle_paths(root, v, layer) for v in VARIABLES}
+        components = None
+        basis_info = {"feature_basis": args.feature_basis}
+        if args.feature_basis == "pca":
+            components, fingerprint = layer_pca(model, banks, layer, manifest, root)
+            basis_info.update(pca_rank=args.pca_rank, pca_sha256=fingerprint)
         if method == "plot" and not all(p[0].exists() for p in paths.values()):
-            for var, ckpt in train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
+            for var, ckpt in train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, components):
                 if not paths[var][0].exists():
-                    save_tensor(paths[var][0], ckpt)
+                    save_tensor(paths[var][0], dict(ckpt, **basis_info))
         for var in VARIABLES:
             handle, probe = paths[var]
             if method == "dbm" and not handle.exists():
                 ckpt = train_dbm(
                     model, tokenizer, banks[var]["train"], banks[var]["validation"],
                     layer, var, args.epochs, args.lr, args.train_batch_size, args.eval_batch_size,
-                    args.generation_cap, seed, regularization_coefficient=args.dbm_regularization)
-                save_tensor(handle, ckpt)
+                    args.generation_cap, seed, regularization_coefficient=args.dbm_regularization,
+                    components=components)
+                save_tensor(handle, dict(ckpt, **basis_info))
             ckpt = load_checkpoint(handle, var, layer, method)
+            if (ckpt.get("feature_basis", "native") != args.feature_basis
+                    or ckpt.get("pca_sha256") != basis_info.get("pca_sha256")):
+                raise RuntimeError(f"Feature basis mismatch in {handle}")
             if not probe.exists():
                 fit = fit_c_readout if var == "C" else fit_t_readout
                 factual = banks[var + "_factual"]

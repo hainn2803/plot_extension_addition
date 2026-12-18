@@ -1,9 +1,9 @@
-"""Per-layer PLOT-native support for the Addition controlled-pair pipeline.
+"""Per-layer PLOT native or PCA support for the Addition controlled-pair pipeline.
 
 Adapted from jchang153/causal-abstractions-ot, experiments/mcqa/mcqa_experiment/
 {metrics,signatures,sites,ot}.py. We localize within each candidate layer at
 the fixed answer-prefix token. The caller chooses layers by calibration IIA.
-The exported gate multiplies the source-minus-base residual delta, including
+The gate multiplies the source-minus-base feature delta, including
 the calibration strength. It is not a binary support or a projection.
 """
 
@@ -141,7 +141,7 @@ def fit_plot(hidden_size, block_size, logits_for, labels, *,
 
 
 def plot_candidates(fit, var, top_ks=(1, 2, 4), strengths=(0.5, 1., 2., 4.)):
-    """Yield soft native gates for calibration, keeping transport ties stable."""
+    """Yield soft feature gates for calibration, keeping transport ties stable."""
     mass = fit["transport"][_VARIABLES.index(var)]
     order = mass.argsort(descending=True, stable=True)
     width = fit["block_size"]

@@ -1,4 +1,4 @@
-"""Native-coordinate desiderata-based masking (DBM) for Addition.
+"""Native or PCA feature desiderata-based masking (DBM) for Addition.
 
 The mask, optimizer, temperature schedule and sparsity penalty follow
 jchang153/causal-abstractions-ot, experiments/mcqa/mcqa_experiment/dbm.py
@@ -19,7 +19,7 @@ from addition_das import (
 )
 
 
-def run_mask_intervention(model, bank, source_states, gate, layer):
+def run_mask_intervention(model, bank, source_states, gate, layer, components=None):
     """Teacher-forced logits for one batch, differentiable in the mask.
 
     A gate can be shared ([hidden]) or different per example ([batch, hidden]).
@@ -33,14 +33,29 @@ def run_mask_intervention(model, bank, source_states, gate, layer):
     rows = torch.arange(len(ids), device=device)
     donor = source_states.to(device=device, dtype=torch.float32)
     gate = gate.to(device=device, dtype=torch.float32)
-    if donor.ndim != 2 or len(donor) != len(ids) or gate.shape not in (donor.shape, donor.shape[1:]):
-        raise ValueError("Expected donor [batch, hidden] and gate [hidden] or [batch, hidden]")
+    if donor.ndim != 2 or len(donor) != len(ids):
+        raise ValueError("Expected donor [batch, hidden]")
+    width = donor.shape[1]
+    if components is not None:
+        if components.ndim != 2 or components.shape[0] != width:
+            raise ValueError("Expected PCA components [hidden, rank]")
+        width = components.shape[1]
+        components = components.to(device=device, dtype=torch.float32)
+    if gate.shape not in ((width,), (len(ids), width)):
+        raise ValueError("Expected gate [features] or [batch, features]")
 
     def patch(_module, _inputs, output):
         hidden = output[0] if isinstance(output, tuple) else output
         base = hidden[rows, positions].float()
+        # The PCA mean cancels between donor and base. Only add the
+        # selected change, preserving the residual outside the PCA span.
+        delta = donor - base
+        if components is None:
+            delta = gate * delta
+        else:
+            delta = ((delta @ components) * gate) @ components.T
         updated = hidden.clone()
-        updated[rows, positions] = (base + gate * (donor - base)).to(hidden.dtype)
+        updated[rows, positions] = (base + delta).to(hidden.dtype)
         return (updated, *output[1:]) if isinstance(output, tuple) else updated
 
     handle = model.model.layers[layer].register_forward_hook(patch)
@@ -58,8 +73,8 @@ def run_mask_intervention(model, bank, source_states, gate, layer):
 
 
 @torch.no_grad()
-def gate_to_basis(gate):
-    """Return Q with QQ^T = diag(gate), including fractional PLOT weights.
+def gate_to_basis(gate, components=None):
+    """Factor the mask as QQ^T = U diag(gate) U^T, with U=I for native.
 
     A fractional gate gives a factor of a soft mask, not an orthonormal basis.
     """
@@ -67,6 +82,12 @@ def gate_to_basis(gate):
     if gate.ndim != 1 or not torch.isfinite(gate).all() or (gate < 0).any():
         raise ValueError("Expected a finite nonnegative 1D gate")
     selected = torch.where(gate > 0)[0]
+    if components is not None:
+        if components.ndim != 2 or components.shape[1] != gate.numel():
+            raise ValueError("PCA components must match the gate width")
+        if not len(selected):
+            return gate.new_zeros((components.shape[0], 1))
+        return components.to(gate)[:, selected] * gate[selected].sqrt()
     # A null column gives a no-op projection and a bias-only readout even
     # with implementations that don't support zero-width feature matrices.
     basis = gate.new_zeros((gate.numel(), max(1, len(selected))))
@@ -74,15 +95,15 @@ def gate_to_basis(gate):
     return basis
 
 
-def hard_mask_basis(mask_logits):
+def hard_mask_basis(mask_logits, components=None):
     """Use a strict threshold so untouched logits are never selected."""
-    return gate_to_basis(mask_logits > 0)
+    return gate_to_basis(mask_logits > 0, components)
 
 
 def train_dbm(
     model, tokenizer, train_bank, validation_bank, layer, variable, epochs, lr,
     train_batch_size, eval_batch_size, generation_cap, seed, *,
-    temperature_start=1.0, temperature_end=0.01, regularization_coefficient=0.0,
+    temperature_start=1.0, temperature_end=0.01, regularization_coefficient=0.0, components=None,
 ):
     """Fit one C_only or T_only handle and return its best hard CAL checkpoint."""
     from addition_train_standard_grid import METRIC_VERSION, free_y_accuracy
@@ -111,7 +132,10 @@ def train_dbm(
 
     train_source = source_states(train_bank)
     cal_source = source_states(validation_bank)
-    mask_logits = torch.nn.Parameter(torch.zeros(model.config.hidden_size, device=device, dtype=torch.float32))
+    if components is not None:
+        components = components.to(device)
+    width = model.config.hidden_size if components is None else components.shape[1]
+    mask_logits = torch.nn.Parameter(torch.zeros(width, device=device, dtype=torch.float32))
     optimizer = torch.optim.AdamW([mask_logits], lr=lr, weight_decay=0.0)
     total_steps = epochs * math.ceil(n / train_batch_size)
     step = 0
@@ -130,7 +154,7 @@ def train_dbm(
             gate = torch.sigmoid(mask_logits / temperature)
             mini = slice_teacher_bank(train_bank, indices)
             optimizer.zero_grad(set_to_none=True)
-            logits = run_mask_intervention(model, mini, train_source[indices], gate, layer)
+            logits = run_mask_intervention(model, mini, train_source[indices], gate, layer, components)
             ce = sequence_cross_entropy(logits, mini["target_answer_ids"], mini["target_answer_mask"])
             loss = ce + regularization_coefficient * gate.abs().mean()
             loss.backward()
@@ -140,7 +164,7 @@ def train_dbm(
 
         if not math.isfinite(total_loss) or not torch.isfinite(mask_logits).all():
             raise FloatingPointError(f"Nonfinite DBM training at {variable} layer {layer}, epoch {epoch + 1}")
-        basis = hard_mask_basis(mask_logits)
+        basis = hard_mask_basis(mask_logits, components)
         iia = free_y_accuracy(
             model, tokenizer, validation_bank, cal_source, basis, layer, eval_batch_size, generation_cap
         )
@@ -162,7 +186,7 @@ def train_dbm(
         "layer": layer,
         "token_position": "answer_start",
         "metric_version": METRIC_VERSION,
-        "basis": hard_mask_basis(best_logits),
+        "basis": hard_mask_basis(best_logits, components).cpu(),
         "subspace_dim": int((best_logits > 0).sum().item()),
         "selected_feature_count": int((best_logits > 0).sum().item()),
         "mask_logits": best_logits,
