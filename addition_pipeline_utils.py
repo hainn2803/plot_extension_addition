@@ -5,6 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 
+
+MASK_METHODS = ("plot", "dbm")
+
+
 def parse_layers(spec, num_layers):
     if spec.strip().lower() == "all":
         return list(range(num_layers))
@@ -96,6 +100,8 @@ def load_checkpoint(path, variable, layer, method=None, t_layer=None):
         raise RuntimeError(f"Wrong variable/layer in {path}")
     if result.get("metric_version") != "free_autoregressive_numeric_v2":
         raise RuntimeError(f"Incompatible IIA metric version in {path}")
+    if method in MASK_METHODS and result.get("method") != method:
+        raise RuntimeError(f"Wrong {method} checkpoint in {path}")
     if method == "gradual":
         if result.get("method") != "gradual" or int(result.get("T_layer", -1)) != t_layer:
             raise RuntimeError(f"Wrong GDAS dependency in {path}")

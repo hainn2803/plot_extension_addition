@@ -1,0 +1,154 @@
+"""Fit PLOT/DBM, select C<T pairs by controlled CAL IIA, then run all TEST regimes."""
+
+import argparse
+from pathlib import Path
+from statistics import mean
+
+from addition_pipeline_utils import (
+    MASK_METHODS, file_hash, handle_paths, read_json, write_csv, write_json,
+)
+from addition_select_promising_layers import rows_from_csv, select_standard
+
+
+def run_dir(args, method, seed):
+    return args.result_root / f"{method}_seed_{seed}"
+
+
+def select_layers(args, method):
+    """One common grid across requested seeds for this method, never average partial sweeps."""
+    reference = None
+    scores = {}
+    for seed in args.seeds:
+        root = run_dir(args, method, seed)
+        manifest = read_json(root / "run_manifest.json")
+        if manifest.pop("seed") != seed or manifest["method"] != method:
+            raise ValueError(f"Wrong seed/method in {root}")
+        if reference is not None and reference != manifest:
+            raise ValueError("Cannot pool different layer grids, training settings or data across seeds")
+        reference = manifest
+        expected = {(v, layer) for v in ("C", "T") for layer in manifest["layers"]}
+        for row in rows_from_csv(root / "summary.csv"):
+            key = row["variable"], int(row["layer"])
+            score = float(row["cal_iia"])
+            if int(row["seed"]) != seed or key not in expected or not 0 <= score <= 1:
+                raise ValueError(f"Invalid or duplicate CAL row in {root}: {row}")
+            expected.remove(key)
+            for path in handle_paths(root, *key):
+                if not path.is_file():
+                    raise FileNotFoundError(path)
+            scores.setdefault(key, []).append(score)
+        if expected:
+            raise ValueError(f"Incomplete CAL sweep in {root}: missing {sorted(expected)}")
+
+    summary = [dict(variable=v, layer=layer, cal_iia=mean(values), n_seeds=len(values))
+               for (v, layer), values in sorted(scores.items())]
+    choice = select_standard(summary, args.threshold_pct)
+    if not choice["pairs"]:
+        raise ValueError(f"{method}: no C<T pairs within {args.threshold_pct} pp. "
+                         f"Inspect controlled CAL scores and selected layers: {choice['layers']}")
+    choice.update(method=method, seeds=args.seeds, threshold_pct=args.threshold_pct,
+                  calibration_split="validation", selection_source="mean_controlled_cal_iia",
+                  evaluated_layers=reference["layers"])
+    for seed in args.seeds:
+        root = run_dir(args, method, seed)
+        write_csv(root / "cal_mean.csv", summary)
+        write_csv(root / f"selected_layers_{method}.csv", choice["pairs"])
+        write_json(root / f"selected_layers_{method}.json", choice)
+    print(f"[{method} CAL] {choice['layers']} => {len(choice['pairs'])} C<T pairs", flush=True)
+    return choice
+
+
+def evaluate(args, method, seed, loaded):
+    from addition_eval_all import main as eval_all
+
+    root = run_dir(args, method, seed)
+    manifest = read_json(root / "run_manifest.json")
+    if (manifest["method"] != method or manifest["seed"] != seed
+            or manifest["data"]["model"] != str(loaded[0].config._name_or_path)
+            or args.generation_cap != manifest["generation_cap"]
+            or args.max_new_tokens != manifest["data"]["max_new_tokens"]):
+        raise ValueError(f"Evaluation settings do not match {root}")
+    for split, sha in manifest["data"]["raw_files"].items():
+        if file_hash(args.data_dir / f"{split}.jsonl") != sha:
+            raise ValueError(f"Evaluation dataset differs from training: {split}")
+    eval_all([
+        "--method", method, "--result-dir", str(root), "--seed", str(seed),
+        "--test-pair-mode", "all", "--device", args.device,
+        "--data-dir", str(args.data_dir), "--cache-dir", str(args.cache_dir),
+        "--max-new-tokens", str(args.max_new_tokens), "--generation-cap", str(args.generation_cap),
+        "--eval-batch-size", str(args.eval_batch_size), "--invariance-size", str(args.invariance_size),
+        "--invariance-cache", str(args.invariance_cache),
+    ], loaded=loaded)
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    p.add_argument("--stage", choices=("all", "train", "select", "eval"), default="all")
+    p.add_argument("--methods", nargs="+", choices=MASK_METHODS, default=list(MASK_METHODS))
+    p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    p.add_argument("--layers", default="all", help="all, comma-separated or half-open range e.g. 0:26")
+    p.add_argument("--threshold-pct", type=float, default=5., help="CAL window in percentage points")
+    p.add_argument("--result-root", type=Path, default=Path("results_addition_masks"))
+    p.add_argument("--data-dir", type=Path, default=Path("addition_controlled_data"))
+    p.add_argument("--cache-dir", type=Path, default=Path("addition_filtered_cache"))
+    p.add_argument("--invariance-cache", type=Path, default=Path("results_addition_invariance_same_ones"))
+    p.add_argument("--invariance-size", type=int, default=400)
+    p.add_argument("--max-new-tokens", type=int, default=4)
+    p.add_argument("--generation-cap", type=int, default=8)
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--eval-batch-size", type=int, default=32)
+    dbm = p.add_argument_group("DBM")
+    dbm.add_argument("--train-batch-size", type=int, default=32)
+    dbm.add_argument("--epochs", type=int, default=20)
+    dbm.add_argument("--lr", type=float, default=0.01)
+    dbm.add_argument("--dbm-regularization", type=float, default=0.)
+    plot = p.add_argument_group("PLOT")
+    plot.add_argument("--plot-block-size", type=int, default=64)
+    plot.add_argument("--plot-top-k", nargs="+", type=int, default=[1, 2, 4])
+    plot.add_argument("--plot-strengths", nargs="+", type=float, default=[0.5, 1., 2., 4.])
+    plot.add_argument("--plot-epsilon", type=float, default=1.)
+    plot.add_argument("--plot-beta", type=float, help="Optional neural KL penalty for one-sided UOT")
+    plot.add_argument("--plot-signature-mode", default="family_label_delta_norm",
+                      choices=("family_label_delta_norm", "transition_label_delta_norm"))
+    plot.add_argument("--plot-train-size", type=int, default=0,
+                      help="Optional seed-specific cap per controlled TRAIN family (0 = all)")
+    args = p.parse_args(argv)
+    if len(set(args.methods)) != len(args.methods):
+        p.error("Provide each method only once")
+    if min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds):
+        p.error("Use distinct nonnegative seeds")
+    if not 0 <= args.threshold_pct <= 100:
+        p.error("--threshold-pct must be in [0,100]")
+    if min(args.train_batch_size, args.eval_batch_size, args.generation_cap, args.max_new_tokens,
+           args.epochs, args.invariance_size, args.plot_block_size, *args.plot_top_k) < 1:
+        p.error("Sizes, epochs and top-k must be positive")
+    if args.plot_train_size < 0:
+        p.error("--plot-train-size cannot be negative")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.stage != "select":
+        from addition_neural_network import load_gemma_model
+        model, tokenizer = load_gemma_model(args.device)
+        model.eval().requires_grad_(False)
+    if args.stage in ("all", "train"):
+        from addition_mask_training import build_banks, controlled_data, train_run
+        rows, sig = controlled_data(model, tokenizer, args)
+        banks, prefix = build_banks(tokenizer, rows)
+        for method in args.methods:
+            for seed in args.seeds:
+                train_run(model, tokenizer, args, run_dir(args, method, seed),
+                          method, seed, rows, sig, banks, prefix)
+    if args.stage in ("all", "select"):
+        for method in args.methods:
+            select_layers(args, method)
+    if args.stage in ("all", "eval"):
+        for method in args.methods:
+            for seed in args.seeds:
+                evaluate(args, method, seed, (model, tokenizer))
+
+
+if __name__ == "__main__":
+    main()

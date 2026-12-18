@@ -1,0 +1,254 @@
+"""Controlled Addition banks and per-layer fitting for PLOT and DBM."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import torch
+
+from addition_das import collect_layer_states, set_seed
+from addition_data_load import (
+    CACHE_VERSION, answer_content_ids, build_c_only_pair, build_factual_t_bank,
+    build_pair_bank, build_t_only_pair, get_answer_prefix_ids, read_jsonl,
+    run_model_correctness,
+)
+from addition_dbm import gate_to_basis, run_mask_intervention, train_dbm
+from addition_pipeline_utils import (
+    count_layers, file_hash, handle_paths, load_checkpoint, parse_layers,
+    read_json, write_csv, write_json,
+)
+from addition_plot import fit_plot, plot_candidates
+from addition_train_standard_grid import (
+    METRIC_VERSION, build_factual_c_bank, fit_c_readout, free_y_accuracy,
+)
+from addition_train_t import fit_t_readout
+
+
+SPLITS = ("train", "validation")
+VARIABLES = ("C", "T")
+
+
+def _controlled_cache(cache, sig):
+    """Reuse exactly the baseline's filtered TRAIN/CAL files when available."""
+    if not (cache / "manifest.json").exists():
+        return None
+    manifest = read_json(cache / "manifest.json")
+    for key in ("cache_version", "model", "max_new_tokens"):
+        if manifest.get(key) != sig[key]:
+            return None
+    rows = {}
+    for split in SPLITS:
+        if manifest.get("raw_files", {}).get(split) != sig["raw_files"][split]:
+            return None
+        rows[split] = {}
+        for family in ("C_only", "T_only"):
+            path = cache / f"{split}_{family}.jsonl"
+            if not path.exists():
+                return None
+            rows[split][family] = read_jsonl(path)
+    return rows
+
+
+def controlled_data(model, tokenizer, args):
+    """Use the standard correctness filter without reading test or C_T examples."""
+    source = Path(args.data_dir)
+    sig = {
+        "cache_version": CACHE_VERSION, "model": str(model.config._name_or_path),
+        "max_new_tokens": args.max_new_tokens,
+        "raw_files": {split: file_hash(source / f"{split}.jsonl") for split in SPLITS},
+    }
+    # A separate train/CAL cache cannot invalidate the SDAS or TEST caches.
+    path = Path(args.cache_dir) / "mask_controlled.json"
+    if path.exists():
+        saved = read_json(path)
+        if saved["signature"] == sig:
+            return saved["rows"], sig
+
+    rows = _controlled_cache(Path(args.cache_dir), sig)
+    if rows is not None:
+        return rows, sig
+
+    rows = {}
+    for split in SPLITS:
+        raw = read_jsonl(source / f"{split}.jsonl")
+        prompts = {}
+        for row in raw:
+            for item in (row["base"], row["C_only_counterfactual"]["source"],
+                         row["T_only_counterfactual"]["source"]):
+                target = int(item["Y"])
+                if prompts.setdefault(item["prompt"], target) != target:
+                    raise ValueError("Conflicting arithmetic targets for the same prompt")
+        predictions = run_model_correctness(
+            model, tokenizer, prompts, args.eval_batch_size, args.max_new_tokens)
+        rows[split] = {}
+        for var, build in (("C", build_c_only_pair), ("T", build_t_only_pair)):
+            family = f"{var}_only"
+            pairs = [
+                build(row, predictions) for row in raw
+                if predictions[row["base"]["prompt"]]["correct"]
+                and predictions[row[family + "_counterfactual"]["source"]["prompt"]]["correct"]
+            ]
+            if not pairs:
+                raise ValueError(f"Empty controlled bank: {split}/{family}")
+            rows[split][family] = pairs
+    write_json(path, {"signature": sig, "rows": rows})
+    return rows, sig
+
+
+def build_banks(tokenizer, rows):
+    prefix = get_answer_prefix_ids(tokenizer)
+    banks = {}
+    for var in VARIABLES:
+        factual = build_factual_c_bank if var == "C" else build_factual_t_bank
+        banks[var], banks[var + "_factual"] = {}, {}
+        for split in SPLITS:
+            pairs = rows[split][var + "_only"]
+            if not pairs or any(x["pair_type"] != var + "_only" for x in pairs):
+                raise ValueError(f"Invalid controlled bank: {split}/{var}")
+            banks[var][split] = build_pair_bank(tokenizer, pairs, var, prefix)
+            banks[var + "_factual"][split] = factual(tokenizer, pairs, prefix)
+    return banks, prefix
+
+
+def digit_tokens(tokenizer, prefix):
+    # Gemma emits the tens digit immediately after the common answer prefix.
+    # Reject tokenizers where this projection would confound tens and units.
+    digits = answer_content_ids(tokenizer, 10, prefix)[1:]
+    if len(digits) != 1:
+        raise ValueError("PLOT requires one token per digit")
+    ids = [digits[0]] + [answer_content_ids(tokenizer, 10*i, prefix)[0] for i in range(1, 10)]
+    if len(set(ids)) != 10 or any(
+        answer_content_ids(tokenizer, i, prefix) != [ids[i // 10], ids[i % 10]]
+        for i in range(10, 100)
+    ):
+        raise ValueError("PLOT requires a consistent digit-token mapping")
+    return ids
+
+
+def donors(model, bank, layer, batch_size):
+    return collect_layer_states(model, bank["source_input_ids"], bank["source_attention_mask"],
+                                bank["source_positions"], layer, batch_size)
+
+
+@torch.no_grad()
+def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
+    """Match native block effects on TRAIN. Calibrate soft swaps on complete numeric Y."""
+    hidden = model.config.hidden_size
+    bs = args.eval_batch_size
+    digits = digit_tokens(tokenizer, prefix)
+    labels, sources, indices = {}, {}, {}
+    for var in VARIABLES:
+        bank = banks[var]["train"]
+        base = torch.tensor([x["base_T"] for x in rows["train"][var + "_only"]])
+        idx = torch.arange(len(base))
+        if args.plot_train_size:
+            rng = torch.Generator().manual_seed(seed)
+            idx = torch.randperm(len(base), generator=rng)[:args.plot_train_size]
+        indices[var] = idx
+        labels[var] = (base[idx], bank["target_t"][idx])
+        sources[var] = donors(model, {k: v[idx] for k, v in bank.items()
+                                      if k.startswith("source_")}, layer, bs)
+
+    def logits_for(var, mask):
+        # The signature uses only the first generated token. Never feed answer
+        # tokens to this forward pass, even though training banks contain them.
+        bank = banks[var]["train"]
+        gate = torch.zeros(hidden) if mask is None else mask
+        chunks = []
+        for start in range(0, len(indices[var]), bs):
+            ix = indices[var][start:start+bs]
+            pos = bank["base_positions"][ix]
+            mini = {"teacher_input_ids": bank["base_input_ids"][ix],
+                    "teacher_attention_mask": bank["base_attention_mask"][ix],
+                    "intervention_positions": pos, "label_positions": pos[:, None]}
+            logits = run_mask_intervention(model, mini, sources[var][start:start+bs], gate, layer)
+            chunks.append(logits[:, 0, digits].cpu())
+        return torch.cat(chunks)
+
+    fit = fit_plot(hidden, args.plot_block_size, logits_for, labels,
+                   epsilon=args.plot_epsilon, beta=args.plot_beta,
+                   signature_mode=args.plot_signature_mode)
+    for var in VARIABLES:
+        bank = banks[var]["validation"]
+        source = donors(model, bank, layer, bs)
+        history = []
+        best_iia = -1
+        for gate, meta in plot_candidates(fit, var, args.plot_top_k, args.plot_strengths):
+            basis = gate_to_basis(gate)
+            score = free_y_accuracy(model, tokenizer, bank, source, basis.to(model.device),
+                                    layer, bs, args.generation_cap)
+            if not 0 <= score <= 1:
+                raise ValueError(f"Invalid PLOT CAL IIA: {score}")
+            history.append(dict(meta, cal_iia=score))
+            if score > best_iia:
+                best_iia, best_gate, best_meta = score, gate, meta
+        print(f"[plot] {var} L{layer} CAL={best_iia:.4f} {best_meta}", flush=True)
+        yield var, {
+            "method": "plot", "variable": var, "layer": layer, "seed": seed,
+            "token_position": "answer_start", "metric_version": METRIC_VERSION,
+            "basis": gate_to_basis(best_gate), "gate": best_gate,
+            "subspace_dim": int((best_gate > 0).sum()), "selected": best_meta,
+            "fit": fit, "history": history, "train_indices": indices,
+            "validation_iia": best_iia, "validation_direct_iia": best_iia,
+        }
+
+
+def save_tensor(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".pt.tmp")
+    torch.save(value, tmp)
+    tmp.replace(path)
+
+
+def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, prefix):
+    set_seed(seed)
+    layers = parse_layers(args.layers, count_layers(model))
+    params = (["lr", "epochs", "train_batch_size", "dbm_regularization"] if method == "dbm"
+              else [key for key in vars(args) if key.startswith("plot_")])
+    manifest = {
+        "method": method, "seed": seed, "data": sig, "layers": layers,
+        "controlled_sha256": hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest(),
+        "generation_cap": args.generation_cap, "eval_batch_size": args.eval_batch_size,
+        "metric_version": METRIC_VERSION, "params": {k: getattr(args, k) for k in params},
+    }
+    path = root / "run_manifest.json"
+    if not path.exists() and (root / "trained_handles").exists():
+        raise ValueError(f"Missing manifest for existing handles in {root}")
+    if path.exists() and read_json(path) != manifest:
+        raise ValueError(f"Run settings changed for {root}. Choose another --result-root.")
+    write_json(path, manifest)
+    summary = []
+    for layer in layers:
+        print(f"[{method} seed {seed}] layer {layer}", flush=True)
+        paths = {v: handle_paths(root, v, layer) for v in VARIABLES}
+        if method == "plot" and not all(p[0].exists() for p in paths.values()):
+            for var, ckpt in train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed):
+                if not paths[var][0].exists():
+                    save_tensor(paths[var][0], ckpt)
+        for var in VARIABLES:
+            handle, probe = paths[var]
+            if method == "dbm" and not handle.exists():
+                ckpt = train_dbm(
+                    model, tokenizer, banks[var]["train"], banks[var]["validation"],
+                    layer, var, args.epochs, args.lr, args.train_batch_size, args.eval_batch_size,
+                    args.generation_cap, seed, regularization_coefficient=args.dbm_regularization)
+                save_tensor(handle, ckpt)
+            ckpt = load_checkpoint(handle, var, layer, method)
+            if not probe.exists():
+                fit = fit_c_readout if var == "C" else fit_t_readout
+                factual = banks[var + "_factual"]
+                readout = fit(model, factual["train"], factual["validation"], ckpt["basis"],
+                              layer, args.eval_batch_size, seed)
+                save_tensor(probe, readout)
+            else:
+                readout = torch.load(probe, map_location="cpu", weights_only=False)
+            if (ckpt["seed"] != seed or readout["layer"] != layer
+                    or not torch.equal(readout["basis"], ckpt["basis"])):
+                raise RuntimeError(f"Mismatched checkpoint/readout in {handle.parent}")
+            summary.append({
+                "variable": var, "layer": layer, "seed": seed,
+                "cal_iia": ckpt["validation_direct_iia" if var == "C" else "validation_iia"],
+                "readout_cal_acc": readout["validation_accuracy"],
+                "best_epoch": ckpt.get("best_epoch", ""), "width": ckpt["subspace_dim"],
+            })
+        write_csv(root / "summary.csv", summary)

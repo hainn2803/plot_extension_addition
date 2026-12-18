@@ -24,7 +24,7 @@ from addition_eval_selected import get_paths, load_pair
 from addition_eval_profile import profile_settings
 from addition_gradual_snapshot import TRAINING_SELECTION_NAME
 from addition_pipeline_utils import (
-    dataset_signature, evaluation_signature, read_json, write_json, write_csv,
+    MASK_METHODS, dataset_signature, evaluation_signature, read_json, write_json, write_csv,
 )
 from addition_recipient_schedule import recipient_pool, make_schedule
 from addition_eval_recipient_transfer import make_bank, transfer_y
@@ -281,7 +281,12 @@ def add_sensitive(groups, counts):
             counts[first], counts['C_T'])
 
 
-def schedules_for(families, test_rows, seed, mode):
+def recipient_conditions(method):
+    # Preserve legacy DAS schedules. Mask baselines only evaluate changed values.
+    return ('different',) if method in MASK_METHODS else ('same', 'different')
+
+
+def schedules_for(families, test_rows, seed, mode, method=None):
     # Keep the same factual TEST recipient pool and the old per-intervention seeds.
     pool = recipient_pool(test_rows)
     offsets = {('T', 'T_only'): 1301, ('C', 'C_only'): 1302,
@@ -309,7 +314,8 @@ def schedules_for(families, test_rows, seed, mode):
             kinds = ('T',) if variable == 'T' else ('T', 'C')
             for kind in kinds:
                 schedules[variable][family][kind] = {}
-                for condition, delta in [('same', 0), ('different', 10000)]:
+                for condition in recipient_conditions(method):
+                    delta = 10000 if condition == 'different' else 0
                     schedule_seed = seed + 5000 + offsets[(variable, family)] + delta
                     if kind == 'C':
                         schedule_seed += 20000
@@ -345,7 +351,7 @@ def recipient_metrics(model, tokenizer, bank, schedules, prefix, variable,
         replay_t = capture_t_after_c(model, bank, donor, Q_c, c_layer, t_layer, batch_size)
     else:
         replay_t = donor
-    for condition in ('same', 'different'):
+    for condition in schedules['T']:
         t_recipient = make_bank(tokenizer, schedules['T'][condition], prefix)
         result[f'Y_via_T_replay_recipient_{condition}'] = transfer_y(
             model, tokenizer, t_recipient, replay_t, Q_t, t_layer, batch_size, cap)
@@ -424,13 +430,13 @@ def evaluate(args, model, tokenizer, families, banks, factual, prefix, schedules
     }
 
 
-def invariance_recipient_keys(variable):
+def invariance_recipient_keys(variable, method=None):
     names = ['Y_via_T_replay_recipient']
     if variable == 'C':
         names += ['T_after_C_recipient', 'Y_after_C_recipient',
                   'Joint_T_Y_after_C_recipient']
     return {f'{name}_{condition}' for name in names
-            for condition in ('same', 'different')}
+            for condition in recipient_conditions(method)}
 
 
 def missing_invariance_recipients(payload):
@@ -438,7 +444,7 @@ def missing_invariance_recipients(payload):
     for variable in VARIABLES:
         family = f'{variable}_invariance'
         existing = payload.get('recipient', {}).get(variable, {}).get(family, {})
-        if not invariance_recipient_keys(variable).issubset(existing):
+        if not invariance_recipient_keys(variable, payload.get('method')).issubset(existing):
             missing.append(variable)
     return missing
 
@@ -462,7 +468,7 @@ def backfill_invariance_recipients(args, model, tokenizer, banks, prefix,
             schedules[variable][family], prefix, variable,
             Q_c, c, Q_t, t, W_t, b_t,
             args.eval_batch_size, args.generation_cap)
-        if set(values) != invariance_recipient_keys(variable):
+        if set(values) != invariance_recipient_keys(variable, args.method):
             raise RuntimeError(f'Incomplete recipient metrics: {family}')
         existing = payload.setdefault('recipient', {}).setdefault(variable, {}).setdefault(family, {})
         # Do not silently overwrite partial results from a different schedule.
@@ -540,9 +546,9 @@ def reports(out, data_sig):
     return len(summary)
 
 
-def main():
+def main(argv=None, *, loaded=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--method', choices=['standard', 'gradual'], required=True)
+    parser.add_argument('--method', choices=['standard', 'gradual', *MASK_METHODS], required=True)
     parser.add_argument('--result-dir', required=True)
     parser.add_argument('--selection', default=None)
     parser.add_argument('--data-dir', default='addition_controlled_data')
@@ -560,19 +566,20 @@ def main():
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--force-rebuild-cache', action='store_true')
     parser.add_argument('--list-only', action='store_true')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.invariance_size < 1:
         parser.error('--invariance-size must be positive')
     if args.test_pair_mode == 'both':
         args.test_pair_mode = 'sensitive'
     root = Path(args.result_dir)
     selection_path = Path(args.selection) if args.selection else root / (
-        'selected_layers_standard.json' if args.method == 'standard' else TRAINING_SELECTION_NAME)
+        TRAINING_SELECTION_NAME if args.method == 'gradual' else f'selected_layers_{args.method}.json')
     selection = read_json(selection_path)
-    if selection.get('method') not in ('standard', 'gradual'):
-        raise ValueError('Unrecognized selection method')
-    if args.method == 'standard' and selection['method'] != 'standard':
-        raise ValueError('SDAS requires Standard selection')
+    allowed = ('standard', 'gradual') if args.method == 'gradual' else (args.method,)
+    if selection.get('method') not in allowed:
+        raise ValueError(f'Incompatible selection for {args.method}')
+    if args.method in MASK_METHODS and args.seed not in selection['seeds']:
+        raise ValueError('Seed was not included in CAL selection')
     pairs = sorted({(int(x['C_layer']), int(x['T_layer'])) for x in selection['pairs']},
                    key=lambda x: (x[1], x[0]))
     if not pairs or any(c < 0 or c >= t for c, t in pairs):
@@ -583,7 +590,7 @@ def main():
         print(f'{len(pairs)} configurations; TEST mode={args.test_pair_mode}')
         return
     # Do not gate evaluation on the training manifest.
-    model, tokenizer = load_gemma_model(args.device)
+    model, tokenizer = loaded if loaded is not None else load_gemma_model(args.device)
     model.eval()
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -596,6 +603,8 @@ def main():
                                 recipient_version=1)
     settings.update(metric_version=VERSION, test_pair_mode=args.test_pair_mode,
                     include_recipient=not args.skip_recipient)
+    if args.method in MASK_METHODS:
+        settings['recipient_conditions'] = list(recipient_conditions(args.method))
     inv_pairs = None
     if args.test_pair_mode == 'all':
         prefix = get_answer_prefix_ids(tokenizer)
@@ -631,7 +640,7 @@ def main():
                 if (args.test_pair_mode == 'all' and not args.skip_recipient
                         and missing_invariance_recipients(previous)):
                     if schedules is None:
-                        schedules = schedules_for(families, rows['test'], args.seed, args.test_pair_mode)
+                        schedules = schedules_for(families, rows['test'], args.seed, args.test_pair_mode, args.method)
                     print(f'[backfill invariance recipient {index}/{len(pairs)}] C{c}->T{t}', flush=True)
                     backfill_invariance_recipients(
                         args, model, tokenizer, banks, prefix, schedules, c, t, previous)
@@ -642,7 +651,7 @@ def main():
                 continue
             raise RuntimeError(f'Incompatible cached metrics: {output}; use --force to recompute')
         if schedules is None and not args.skip_recipient:
-            schedules = schedules_for(families, rows['test'], args.seed, args.test_pair_mode)
+            schedules = schedules_for(families, rows['test'], args.seed, args.test_pair_mode, args.method)
         print(f'[evaluate {index}/{len(pairs)}] C{c}->T{t}', flush=True)
         payload = evaluate(args, model, tokenizer, families, banks, factual, prefix, schedules, c, t)
         payload['signature'] = signature

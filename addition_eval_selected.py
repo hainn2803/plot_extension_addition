@@ -31,6 +31,7 @@ from addition_train_standard_grid import (
     eval_t_full,
 )
 from addition_pipeline_utils import (
+    MASK_METHODS,
     check_artifacts,
     dataset_signature,
     evaluation_signature,
@@ -61,7 +62,7 @@ def compatible_signature(saved, current):
 def get_paths(args, c_layer, t_layer):
     # Frozen T is copied into every GDAS run: no SDAS directory is needed.
     t_paths = handle_paths(args.result_dir, "T", t_layer)
-    if args.method == "standard":
+    if args.method in ("standard", *MASK_METHODS):
         c_paths = handle_paths(args.result_dir, "C", c_layer)
     else:
         c_paths = gradual_paths(args.result_dir, c_layer, t_layer)
@@ -77,7 +78,7 @@ def load_pair(args, c_layer, t_layer):
 
     c_cp = load_checkpoint(c_path, "C", c_layer, args.method,
                            t_layer if args.method == "gradual" else None)
-    t_cp = load_checkpoint(t_path, "T", t_layer, "standard")
+    t_cp = load_checkpoint(t_path, "T", t_layer, args.method if args.method in MASK_METHODS else "standard")
     c_ro = torch.load(c_ro_path, map_location="cpu", weights_only=False)
     t_ro = torch.load(t_ro_path, map_location="cpu", weights_only=False)
     if int(c_ro["layer"]) != c_layer or int(t_ro["layer"]) != t_layer:

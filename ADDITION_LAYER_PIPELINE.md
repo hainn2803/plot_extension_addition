@@ -12,6 +12,8 @@ The original `addition_train_standard_grid.py` and
 `addition_train_gradual_grid.py` are left intact. The new files reuse
 their loss functions, handle trainers, readouts, and chain evaluation.
 
+For **PLOT/DBM**, see [PLOT and DBM baselines](#plot-and-dbm-baselines).
+
 ## Quick start (run in this exact order)
 
 ```bash
@@ -347,3 +349,102 @@ metrics** as the Standard evaluation.
 - Use `python3 addition_eval_selected.py --method standard
   --result-dir ... --list-only` to inspect the selected configurations
   before loading a model.
+
+## PLOT and DBM baselines
+
+Use the same model/tokenizer and local `addition_constants.py` as SDAS.
+The default data and evaluation settings match the Addition pipeline.
+Run from the repository root. If the raw splits are absent, first run
+`python addition_generation.py --output-dir addition_controlled_data --seed 0`
+once. Keep existing data for comparisons.
+
+```bash
+# End to end, both methods, all layers, seeds 0 through 4, 5 percentage points.
+python -u addition_mask_pipeline.py
+
+# Small plumbing check only. Use a separate directory for real runs.
+python -u addition_mask_pipeline.py --seeds 0 --layers 16,23 --threshold-pct 100 \
+  --epochs 1 --plot-train-size 32 --plot-top-k 1 --plot-strengths 1 \
+  --invariance-size 16 --result-root results_masks_smoke
+```
+
+For parallel Tufts runs use this sequence. Wait for each stage to succeed
+before starting the next. Tasks 0–4 run PLOT and 5–9 run DBM, one seed
+per task. To retry, resubmit just the failed array indices. Time limits
+in the example launcher are job limits, not runtime estimates.
+
+```bash
+sbatch --array=0-9%2 run_addition_masks.slurm train
+# After training completes, select on CPU using all five seeds.
+python addition_mask_pipeline.py --stage select --threshold-pct 5
+# After selection, evaluate exactly the saved grid on each seed.
+sbatch --array=0-9%2 run_addition_masks.slurm eval
+```
+
+The same stages work without Slurm. Use `--methods plot` or `--methods dbm`
+to run just one method, and `--seeds 0 1` for a smaller seed set. Select
+once over **all** intended seeds. A separate `--stage eval` loads the saved
+selection even when evaluating just one of these seeds. Use
+`--threshold-pct 3` at selection for a three-point window. Do not run
+`--stage all` independently per seed if you want a common grid.
+
+### What is fitted and selected
+
+- Training and CAL use only model-correct `C_only` and `T_only` pairs from
+  train and validation, respectively. The loader reuses matching filtered
+  files, or creates a controlled-only cache. Neither fitting nor selection
+  needs the test file. The same frozen C/T linear readouts as SDAS are fit
+  to each handle on factual controlled examples.
+- **DBM** learns one native-coordinate mask per variable and layer.
+  It uses masked sequence CE on the whole numeric answer, AdamW with no
+  weight decay, 20 epochs, batch 32, learning rate 0.01, and a sigmoid
+  temperature annealed from 1 to 0.01. The optional mean-gate penalty
+  `--dbm-regularization` defaults to 0. The best epoch is chosen by
+  controlled numeric CAL IIA with the hard mask (logit > 0).
+- **PLOT** uses the native-block variant at the common answer-prefix token.
+  Instead of upstream token/layer pruning, every layer enters the same CAL
+  sweep as DBM. At each layer, compare intervention effects on **both**
+  controlled families to the C/T one-hot changes via squared distances
+  and balanced entropic OT. A swap of the other variable has zero abstract
+  effect. Only the tens digit can change, so signatures use its ten logits.
+  The tokenizer must encode digits individually. The default family means
+  can cancel for opposite digit changes. To subdivide by ordered digit
+  transitions use `--plot-signature-mode transition_label_delta_norm`.
+  Defaults are 64 coordinates per block, epsilon 1, top-k 1/2/4, strengths
+  0.5/1/2/4. The last two are chosen per variable/layer by controlled CAL
+  IIA. Optional `--plot-beta` switches to one-sided UOT, preserving truncated
+  mass. Full-train OT is deterministic across seeds given identical logits.
+  Readouts and TEST sampling remain seeded. A positive `--plot-train-size`
+  caps the training rows per family via seeded sampling without replacement.
+- No DAS fitting is applied to either baseline. Each saved matrix Q satisfies
+  `Q Q^T = diag(gate)`, so the existing evaluator implements the same
+  source-minus-base update everywhere. PLOT weights can exceed one, and
+  restoring a soft handle means applying that same weighted patch with
+  clean T as donor. It need not completely reset the selected coordinates.
+- Each method independently averages free-generation CAL numeric IIA across
+  the requested seeds per variable and layer, then uses `select_standard`
+  to keep layers within the threshold of their respective maximum. The
+  grid contains all and only surviving C < T pairs. An incomplete sweep
+  or empty grid is an error. No test score or readout accuracy is used for
+  this decision.
+- TEST uses `addition_eval_all.py` with mode `all`. Controlled, pooled
+  sensitive and same-ones invariance retain their original definitions.
+  The evaluator reports numeric IIA, clean and intervened readouts, joint
+  accuracy, replay, restoration and external transfer where defined.
+  For both new methods **only different-value recipients** are sampled
+  for T replay and C direct transfer. Existing DAS schedules are unchanged.
+
+Under `results_addition_masks/{method}_seed_{seed}/`, see `summary.csv`
+for per-layer CAL IIA, `cal_mean.csv` and `selected_layers_{method}.json`
+for selection, and `eval_configs_all_*/{config_summary,all_config_metrics}.csv`
+or `eval_configs_all_*/T_L*__C_L*/metrics.json` for TEST. Reruns reuse
+completed handles and compatible metrics. Use a new `--result-root` when
+changing fitting settings. The checkpoint filenames retain the original
+DAS layout for compatibility. Their method fields distinguish plot and dbm.
+
+Algorithm references at the upstream revision used here:
+[PLOT native](https://github.com/jchang153/causal-abstractions-ot/blob/a4d38e47eb1a06a0d8dbdf80d472ef91216c6499/experiments/mcqa/mcqa_plot_native_support.py),
+[transport](https://github.com/jchang153/causal-abstractions-ot/blob/a4d38e47eb1a06a0d8dbdf80d472ef91216c6499/experiments/mcqa/mcqa_experiment/ot.py),
+[DBM](https://github.com/jchang153/causal-abstractions-ot/blob/a4d38e47eb1a06a0d8dbdf80d472ef91216c6499/experiments/mcqa/mcqa_experiment/dbm.py).
+These are Addition adaptations. They do not require a separate OT package,
+SAE weights, or the upstream repository.
