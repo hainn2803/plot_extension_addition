@@ -24,7 +24,7 @@ from addition_eval_selected import get_paths, load_pair
 from addition_eval_profile import profile_settings
 from addition_gradual_snapshot import TRAINING_SELECTION_NAME
 from addition_pipeline_utils import (
-    MASK_METHODS, dataset_signature, evaluation_signature, read_json, write_json, write_csv,
+    GDBM_METHODS, MASK_METHODS, dataset_signature, evaluation_signature, read_json, write_json, write_csv,
 )
 from addition_recipient_schedule import recipient_pool, make_schedule
 from addition_eval_recipient_transfer import make_bank, transfer_y
@@ -37,6 +37,7 @@ VERSION = 'addition_all_v3_same_ones'
 INVARIANCE_RECIPIENT_VERSION = 1  # additive; keep existing profile/signature
 PAIR_TYPES = ('T_only', 'C_only', 'C_T')
 VARIABLES = ('C', 'T')
+MASK_EVAL_METHODS = (*MASK_METHODS, *GDBM_METHODS)
 SOURCE_FIELDS = ('C_only_counterfactual', 'T_only_counterfactual', 'C_T_counterfactual')
 
 
@@ -282,8 +283,8 @@ def add_sensitive(groups, counts):
 
 
 def recipient_conditions(method):
-    # Preserve legacy DAS schedules. Mask baselines only evaluate changed values.
-    return ('different',) if method in MASK_METHODS else ('same', 'different')
+    # DBM and GDBM use the same different-value recipients for each seed.
+    return ('different',) if method in MASK_EVAL_METHODS else ('same', 'different')
 
 
 def schedules_for(families, test_rows, seed, mode, method=None):
@@ -548,7 +549,7 @@ def reports(out, data_sig):
 
 def main(argv=None, *, loaded=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--method', choices=['standard', 'gradual', *MASK_METHODS], required=True)
+    parser.add_argument('--method', choices=['standard', 'gradual', *MASK_EVAL_METHODS], required=True)
     parser.add_argument('--result-dir', required=True)
     parser.add_argument('--selection', default=None)
     parser.add_argument('--data-dir', default='addition_controlled_data')
@@ -578,7 +579,7 @@ def main(argv=None, *, loaded=None):
     allowed = ('standard', 'gradual') if args.method == 'gradual' else (args.method,)
     if selection.get('method') not in allowed:
         raise ValueError(f'Incompatible selection for {args.method}')
-    if args.method in MASK_METHODS and args.seed not in selection['seeds']:
+    if args.method in MASK_EVAL_METHODS and args.seed not in selection['seeds']:
         raise ValueError('Seed was not included in CAL selection')
     pairs = sorted({(int(x['C_layer']), int(x['T_layer'])) for x in selection['pairs']},
                    key=lambda x: (x[1], x[0]))
@@ -603,7 +604,7 @@ def main(argv=None, *, loaded=None):
                                 recipient_version=1)
     settings.update(metric_version=VERSION, test_pair_mode=args.test_pair_mode,
                     include_recipient=not args.skip_recipient)
-    if args.method in MASK_METHODS:
+    if args.method in MASK_EVAL_METHODS:
         settings['recipient_conditions'] = list(recipient_conditions(args.method))
     inv_pairs = None
     if args.test_pair_mode == 'all':

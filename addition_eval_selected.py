@@ -31,12 +31,14 @@ from addition_train_standard_grid import (
     eval_t_full,
 )
 from addition_pipeline_utils import (
+    GDBM_METHODS,
     MASK_METHODS,
     check_artifacts,
     dataset_signature,
     evaluation_signature,
     gradual_paths,
     handle_paths,
+    json_digest,
     load_checkpoint,
     read_json,
     write_json,
@@ -60,7 +62,7 @@ def compatible_signature(saved, current):
 
 
 def get_paths(args, c_layer, t_layer):
-    # Frozen T is copied into every GDAS run: no SDAS directory is needed.
+    # Gradual runs store a frozen T snapshot and a C handle for each (C, T).
     t_paths = handle_paths(args.result_dir, "T", t_layer)
     if args.method in ("standard", *MASK_METHODS):
         c_paths = handle_paths(args.result_dir, "C", c_layer)
@@ -73,16 +75,30 @@ def load_pair(args, c_layer, t_layer):
     (c_path, c_ro_path), (t_path, t_ro_path) = get_paths(args, c_layer, t_layer)
     check_artifacts([c_path, c_ro_path, t_path, t_ro_path])
 
-    if args.method == "gradual":
+    conditional = args.method == "gradual" or args.method in GDBM_METHODS
+    if conditional:
         validate_gradual_pair_snapshot(args.result_dir, c_layer, t_layer)
 
-    c_cp = load_checkpoint(c_path, "C", c_layer, args.method,
-                           t_layer if args.method == "gradual" else None)
-    t_cp = load_checkpoint(t_path, "T", t_layer, args.method if args.method in MASK_METHODS else "standard")
+    c_cp = load_checkpoint(c_path, "C", c_layer, args.method, t_layer if conditional else None)
+    t_method = args.method if args.method in MASK_METHODS else "standard"
+    if args.method in GDBM_METHODS:
+        t_method = "dbm"
+    t_cp = load_checkpoint(t_path, "T", t_layer, t_method)
     c_ro = torch.load(c_ro_path, map_location="cpu", weights_only=False)
     t_ro = torch.load(t_ro_path, map_location="cpu", weights_only=False)
     if int(c_ro["layer"]) != c_layer or int(t_ro["layer"]) != t_layer:
         raise RuntimeError(f"Readout and DAS layer mismatch for C{c_layer}->T{t_layer}")
+    if args.method in GDBM_METHODS:
+        meta = read_json(c_path.parent / "train_signature.json")
+        manifest = read_json(Path(args.result_dir) / "run_manifest.json")
+        if (meta.get("run_sha256") != json_digest(manifest)
+                or c_cp.get("training_signature") != json_digest(meta)):
+            raise RuntimeError(f"GDBM training signature mismatch for {c_path}")
+        for cp, ro, path in ((c_cp, c_ro, c_path), (t_cp, t_ro, t_path)):
+            if cp.get("seed") != args.seed or ro.get("seed", args.seed) != args.seed:
+                raise RuntimeError(f"Wrong checkpoint or readout seed for {path}")
+            if not torch.equal(cp["basis"], ro["basis"]):
+                raise RuntimeError(f"Readout basis does not match mask in {path}")
     return c_cp, c_ro, t_cp, t_ro
 
 

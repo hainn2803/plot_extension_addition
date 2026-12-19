@@ -63,11 +63,17 @@ class GradualSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "mismatch"):
             freeze_t_snapshots(self.gradual, self.standard, self.pairs)
 
-    def test_training_pairs_are_immutable(self):
+    def test_extending_gdas_preserves_existing_pairs_and_frozen_t(self):
         freeze_t_snapshots(self.gradual, self.standard, self.pairs)
-        # The pair selection cannot be silently replaced in a resumed run.
-        with self.assertRaisesRegex(RuntimeError, "selection changed"):
-            freeze_t_snapshots(self.gradual, self.standard, [(17, 18)])
+        snapshot = self.gradual / TRAINING_SELECTION_NAME
+        original = read_json(snapshot)
+        # GDAS merges new pairs into its snapshot. Neither a new subset nor
+        # a subsequent retry may replace or duplicate any recorded pair.
+        expected = original["pairs"] + [{"C_layer": 17, "T_layer": 18}]
+        for request in ([(17, 18)], self.pairs, [(17, 18)]):
+            freeze_t_snapshots(self.gradual, self.standard, request)
+            self.assertEqual(read_json(snapshot), dict(original, pairs=expected))
+            validate_gradual_pair_snapshot(self.gradual, self.c_layer, self.t_layer)
 
     def test_compare_by_basename_ignores_old_absolute_paths(self):
         old = {

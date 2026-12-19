@@ -21,7 +21,7 @@ def check_basis(args, manifest):
         raise ValueError("Feature basis or PCA rank does not match training")
 
 
-def select_layers(args, method):
+def calibration_selection(args, method):
     """One common grid across requested seeds for this method, never average partial sweeps."""
     reference = None
     scores = {}
@@ -74,6 +74,11 @@ def select_layers(args, method):
     if method == "plot":
         choice.update(coarse_search_layers=reference["layers"], common_shortlist=common,
                       evaluated_layers=sorted(set(common["C"] + common["T"])))
+    return choice, summary
+
+
+def select_layers(args, method):
+    choice, summary = calibration_selection(args, method)
     for seed in args.seeds:
         root = run_dir(args, method, seed)
         write_csv(root / "cal_mean.csv", summary)

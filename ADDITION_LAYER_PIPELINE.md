@@ -13,6 +13,7 @@ The original `addition_train_standard_grid.py` and
 their loss functions, handle trainers, readouts, and chain evaluation.
 
 For **PLOT/DBM**, see [PLOT and DBM baselines](#plot-and-dbm-baselines).
+For **GDBM-R/O**, see [Gradual DBM](#gradual-dbm).
 
 ## Quick start (run in this exact order)
 
@@ -293,9 +294,8 @@ python3 addition_eval_selected.py \
 The GDAS evaluation reads **only** its own local C checkpoints, local
 byte-identical frozen T snapshots and `training_pairs.json`.
 It does **not** access `results_addition_standard_all_layers_seed0`.
-The `training_pairs.json` is sealed during GDAS training so that
-Standard and Gradual results are matched on all 20 Standard CAL-selected
-pairs (or however many were selected). The evaluator checks
+When GDAS training is extended, `training_pairs.json` retains the previously
+recorded pairs and adds any new configurations. The evaluator checks
 `train_signature.json` against each frozen T snapshot's SHA-256 hash
 to prevent evaluating C against the wrong T handle.
 
@@ -552,3 +552,101 @@ Algorithm references at the upstream revision used here:
 [DBM](https://github.com/jchang153/causal-abstractions-ot/blob/a4d38e47eb1a06a0d8dbdf80d472ef91216c6499/experiments/mcqa/mcqa_experiment/dbm.py).
 These are Addition adaptations. They do not require a separate OT package,
 SAE weights, or the upstream repository.
+
+## Gradual DBM
+
+Run from the Addition repository root after training the DBM sweep. The
+default input is `results_addition_masks/dbm_seed_0/`. Each Slurm job fits
+one variant for one seed and coefficient, then runs TEST on all three
+regimes. The launcher checks every requested job before submitting any.
+Choose one of the following commands.
+
+```bash
+# Seed 0, native, coefficient 1. Two independent jobs, one GPU each.
+bash submit_gdbm.sh
+
+# Seed 0, native, both coefficients. Four jobs on the saved DBM grid.
+bash submit_gdbm.sh 0 both native
+
+# Run seed 0 first using the mean of two completed DBM calibration sweeps.
+bash submit_gdbm.sh 0 both native --selection-seeds 0 1
+# Run seed 1 on the same grid.
+bash submit_gdbm.sh 1 both native --selection-seeds 0 1
+
+# Alternatively submit all eight native jobs together on that common grid.
+bash submit_gdbm.sh both both native
+```
+
+For one seed, the default grid comes from its native
+`selected_layers_dbm.json`. If the file is missing, the program reads the
+completed DBM sweep for that seed. With `--selection-seeds 0 1` or the
+two-seed launcher, it averages DBM calibration IIA over the specified
+seeds. The default window is five percentage points below each variable's
+best mean. Passing `--threshold-pct` also requests a fresh calculation.
+The grid includes only pairs with C below T. To use an exact saved grid
+for any seed, pass `--selection PATH_TO_SELECTED_LAYERS_DBM_JSON`.
+No DBM selections or baseline files are modified. GDBM freezes the grid
+for each run. Use a new `--result-root` to change training settings or pairs.
+
+| Basis | C trained from scratch | Frozen T and probe |
+|---|---|---|
+| `native` | Native coordinates | Native DBM |
+| `hybrid` | PCA | Native DBM |
+| `pca` | PCA | DBM PCA of the same rank |
+
+All three modes default to the native grid. C uses the Addition PCA fit on
+pooled controlled TRAIN activations only. The rank defaults to 512.
+Hybrid needs only the native DBM sweep. Full PCA also needs the T artifacts
+in `results_addition_masks/pca_r512/dbm_seed_0/` for seed 0.
+Override the parent directory with `--baseline-root`.
+
+```bash
+bash submit_gdbm.sh 0 1 hybrid --pca-rank 512
+bash submit_gdbm.sh 0 1 pca --pca-rank 512
+```
+
+### Objective and checkpoint selection
+
+For each pair, GDBM reuses the same seed's T mask and factual probe.
+Only C mask logits are optimized. The C intervention uses the answer
+prefix position. The readout target is the counterfactual tens digit in
+the base context. Replay inserts the induced T projection into a fresh
+base pass. Both output losses use masked sequence cross-entropy over the
+complete counterfactual answer. The direct loss always has weight 1.
+
+| Variant | Auxiliary terms with weight λ each | CAL score |
+|---|---|---|
+| GDBM-R | T readout | Minimum of direct IIA and T readout |
+| GDBM-O | T readout and replay through T | Minimum of direct IIA, T readout and replay IIA |
+
+The launcher sets λ to 1 or 2 and trains for 20 epochs. AdamW uses
+learning rate 0.01, batch size 32 and zero weight decay. The mask penalty
+defaults to zero. The sigmoid temperature decreases linearly from 1 to
+0.01. Controlled C_only validation uses the hard mask (logits above zero)
+and numeric free generation. The earliest highest-scoring epoch wins.
+Both variants report replay, including when it is excluded from selection.
+The C factual probe is fit after the mask is frozen.
+
+### Run one variant locally or resume
+
+```bash
+python3 addition_gdbm.py --variant gdbm_o --coef 1 --seed 0 --check
+python3 -u addition_gdbm.py --variant gdbm_o --coef 1 --seed 0
+```
+
+The default stage is `all`. Use `--stage train` for controlled TRAIN and
+CAL only, or `--stage eval` to use the run's local T snapshots and trained
+C handles. Rerunning a job reuses completed pairs and matching test
+metrics. The `--force` flag refreshes test metrics only.
+
+Results are in
+`results_addition_gdbm/<native|hybrid_r512|pca_r512>/coef<1|2>/<gdbm_r|gdbm_o>_seed_<seed>/`.
+Each run contains its grid, run manifest, `summary.csv` for CAL, and
+`trained_handles/T_L{t}__C_L{c}/das_c.pt` with per-epoch loss components,
+temperature, active width and calibration metrics. TEST files are in
+`eval_configs_all_*/`, including `config_summary.csv`, `all_config_metrics.csv`
+and per-pair `metrics.json`. The evaluator uses the DBM definitions of
+controlled, pooled sensitive and same-ones invariance. It reports output
+IIA, readouts, joint accuracy, replay, restoration and transfer to
+different-value recipients where applicable. Compare runs using matching
+seeds, layer pairs and TEST profile hashes.

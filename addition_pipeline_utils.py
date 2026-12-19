@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 MASK_METHODS = ("plot", "dbm")
+GDBM_METHODS = ("gdbm_r", "gdbm_o")
 
 
 def parse_layers(spec, num_layers):
@@ -52,6 +53,10 @@ def write_csv(path, rows, fields=None):
         writer.writeheader()
         writer.writerows(rows)
     tmp.replace(path)
+
+
+def json_digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
 
 def read_json(path):
@@ -102,6 +107,10 @@ def load_checkpoint(path, variable, layer, method=None, t_layer=None):
         raise RuntimeError(f"Incompatible IIA metric version in {path}")
     if method in MASK_METHODS and result.get("method") != method:
         raise RuntimeError(f"Wrong {method} checkpoint in {path}")
+    if method in GDBM_METHODS:
+        if (variable != "C" or result.get("method") != method
+                or t_layer is None or result.get("T_layer") != t_layer):
+            raise RuntimeError(f"Wrong {method} checkpoint or T dependency in {path}")
     if method == "gradual":
         if result.get("method") != "gradual" or int(result.get("T_layer", -1)) != t_layer:
             raise RuntimeError(f"Wrong GDAS dependency in {path}")

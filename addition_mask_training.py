@@ -50,7 +50,7 @@ def _controlled_cache(cache, sig):
     return rows
 
 
-def controlled_data(model, tokenizer, args):
+def controlled_data(model, tokenizer, args, *, reuse_dirs=()):
     """Use the standard correctness filter without reading test or C_T examples."""
     source = Path(args.data_dir)
     sig = {
@@ -60,14 +60,15 @@ def controlled_data(model, tokenizer, args):
     }
     # A separate train/CAL cache cannot invalidate the SDAS or TEST caches.
     path = Path(args.cache_dir) / "mask_controlled.json"
-    if path.exists():
-        saved = read_json(path)
-        if saved["signature"] == sig:
-            return saved["rows"], sig
-
-    rows = _controlled_cache(Path(args.cache_dir), sig)
-    if rows is not None:
-        return rows, sig
+    for cache in (path.parent, *reuse_dirs):
+        existing = Path(cache) / path.name
+        if existing.exists():
+            saved = read_json(existing)
+            if saved["signature"] == sig:
+                return saved["rows"], sig
+        rows = _controlled_cache(Path(cache), sig)
+        if rows is not None:
+            return rows, sig
 
     rows = {}
     for split in SPLITS:
