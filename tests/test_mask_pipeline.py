@@ -169,6 +169,29 @@ class MaskPipelineTest(unittest.TestCase):
                 fitted = [(r["variable"], int(r["layer"])) for r in csv.DictReader(f)]
             self.assertCountEqual(fitted, [(v, coarse["shortlist"][v][0]) for v in ("C", "T")])
 
+            # Reuse Stage A and calibrate independent block sizes and top-k.
+            from unittest.mock import patch
+            from addition_pipeline_utils import handle_paths
+            sweep = root / "sweep"
+            opts = argv.copy()
+            opts[opts.index("--plot-block-size")] = "--plot-block-sizes"
+            opts.insert(opts.index("--plot-top-k"), "2")
+            opts += ["--methods", "plot", "--result-root", str(sweep), "--reuse-coarse-root", tmp]
+            with patch("addition_mask_training.localize_layers", side_effect=AssertionError):
+                pipeline.main(opts)
+            folder = sweep / "plot_uot_seed_0"
+            with (folder / "summary.csv").open() as f:
+                for row in csv.DictReader(f):
+                    path, _ = handle_paths(folder, row["variable"], int(row["layer"]))
+                    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+                    self.assertEqual([m["width"] for m in ckpt["history"]], [4, 8, 2, 4])
+                    best = max(ckpt["history"], key=lambda m: m["cal_iia"])
+                    self.assertEqual(ckpt["fit"]["block_size"], best["block_size"])
+                    for k in ("block_size", "top_k", "strength", "width"):
+                        self.assertEqual(float(row[k]), best[k])
+            with self.assertRaisesRegex(ValueError, "Incompatible Stage A"):
+                pipeline.main(opts + ["--plot-layer-epsilon", "2", "--result-root", str(root / "bad")])
+
             def artifacts():
                 files = [*root.rglob("*.pt"), *root.rglob("metrics.json")]
                 return {p: p.stat().st_mtime_ns for p in files}

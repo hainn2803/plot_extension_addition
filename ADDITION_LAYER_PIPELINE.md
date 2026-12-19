@@ -403,6 +403,46 @@ python addition_mask_pipeline.py --stage select --methods plot --seeds 0 1 --thr
 sbatch --array=0,1 run_addition_masks.slurm eval "${opts[@]}"
 ```
 
+### Tune PLOT support size on controlled CAL
+
+Use the plural flag to fit one balanced coupling per block width at each
+shortlisted layer. For each variable separately, cross widths with top-k
+and strengths and select by numeric CAL IIA. Ties keep the first candidate
+in CLI order. A top-k above the number of blocks uses all blocks, with
+duplicate effective k values skipped. A partial last block can reduce the
+actual width. No 64-coordinate cap applies. The single-width command still
+defaults to 16 x 4 for reproducibility.
+
+Example for both bases and two seeds after the Stage A runs above:
+
+```bash
+for basis in native pca; do
+  MASK_CACHE_ROOT="results_plot_sweep/cache_$basis" \
+  sbatch --array=0,1 --job-name="sweep_$basis" run_addition_masks.slurm train \
+    --feature-basis "$basis" --result-root results_plot_sweep \
+    --reuse-coarse-root results_plot_uot64 \
+    --plot-block-sizes 16 32 64 128 256 --plot-top-k 1 2 4 8 \
+    --plot-strengths 0.5 1 2 4 8 16
+done
+```
+
+Omit `--reuse-coarse-root` to fit Stage A from scratch. Reuse checks the
+matching seed and basis subdirectory, data, model and Stage A settings.
+The old handles remain untouched. Each new summary row records block_size,
+top_k, strength and actual width. Handle checkpoints contain the complete
+CAL history and the winning fit. Use the new result root for select and eval.
+
+```bash
+# After all train tasks finish, in the training environment
+for basis in native pca; do
+  opts=(--feature-basis "$basis" --result-root results_plot_sweep)
+  python addition_mask_pipeline.py --stage select --methods plot --seeds 0 1 \
+    --threshold-pct 3 "${opts[@]}" &&
+  MASK_CACHE_ROOT="results_plot_sweep/cache_$basis" \
+  sbatch --array=0,1 --job-name="eval_$basis" run_addition_masks.slurm eval "${opts[@]}"
+done
+```
+
 ### Optional PCA features for both methods
 
 Use the same basis and rank flags at all stages. Native remains the default.

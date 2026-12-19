@@ -199,30 +199,33 @@ def train_plot(model, tokenizer, rows, banks, prefix, layer, args, seed, compone
     bs = args.eval_batch_size
     hidden, logits_for, labels, indices = plot_inputs(
         model, tokenizer, rows, banks, prefix, layer, args, seed, components)
-    fit = fit_plot(hidden, args.plot_block_size, logits_for, labels,
-                   epsilon=args.plot_epsilon, beta=args.plot_beta,
-                   signature_mode=args.plot_signature_mode)
+    widths = getattr(args, "plot_block_sizes", [args.plot_block_size])
+    fits = [fit_plot(hidden, width, logits_for, labels,
+                     epsilon=args.plot_epsilon, beta=args.plot_beta,
+                     signature_mode=args.plot_signature_mode) for width in widths]
     for var in targets:
         bank = banks[var]["validation"]
         source = donors(model, bank, layer, bs)
         history = []
         best_iia = -1
-        for gate, meta in plot_candidates(fit, var, args.plot_top_k, args.plot_strengths):
-            basis = gate_to_basis(gate, components)
-            score = free_y_accuracy(model, tokenizer, bank, source, basis.to(model.device),
-                                    layer, bs, args.generation_cap)
-            if not 0 <= score <= 1:
-                raise ValueError(f"Invalid PLOT CAL IIA: {score}")
-            history.append(dict(meta, cal_iia=score))
-            if score > best_iia:
-                best_iia, best_gate, best_meta = score, gate, meta
+        for fit in fits:
+            for gate, meta in plot_candidates(fit, var, args.plot_top_k, args.plot_strengths):
+                basis = gate_to_basis(gate, components)
+                score = free_y_accuracy(model, tokenizer, bank, source, basis.to(model.device),
+                                        layer, bs, args.generation_cap)
+                if not 0 <= score <= 1:
+                    raise ValueError(f"Invalid PLOT CAL IIA: {score}")
+                meta = dict(meta, width=int((gate > 0).sum()))
+                history.append(dict(meta, cal_iia=score))
+                if score > best_iia:
+                    best_iia, best_gate, best_meta, best_fit = score, gate, meta, fit
         print(f"[plot] {var} L{layer} CAL={best_iia:.4f} {best_meta}", flush=True)
         yield var, {
             "method": "plot", "variable": var, "layer": layer, "seed": seed,
             "token_position": "answer_start", "metric_version": METRIC_VERSION,
             "basis": gate_to_basis(best_gate, components), "gate": best_gate,
             "subspace_dim": int((best_gate > 0).sum()), "selected": best_meta,
-            "fit": fit, "history": history, "train_indices": indices,
+            "fit": best_fit, "history": history, "train_indices": indices,
             "validation_iia": best_iia, "validation_direct_iia": best_iia,
         }
 
@@ -232,6 +235,26 @@ def save_tensor(path, value):
     tmp = path.with_suffix(".pt.tmp")
     torch.save(value, tmp)
     tmp.replace(path)
+
+
+def reuse_coarse(previous, manifest):
+    """Only Stage B settings may change when reusing a saved layer search."""
+    def stage_a(settings):
+        return dict(settings, params={k: v for k, v in settings["params"].items()
+                                     if k.startswith("plot_layer_") or
+                                     k in ("plot_train_size", "plot_signature_mode")})
+
+    if stage_a(read_json(previous / "run_manifest.json")) != stage_a(manifest):
+        raise ValueError(f"Incompatible Stage A manifest in {previous}")
+    coarse = read_json(previous / "coarse_layers.json")
+    layers, params = manifest["layers"], manifest["params"]
+    n = min(len(layers), params["plot_layer_top_k"])
+    if (coarse["layers"] != layers or coarse["epsilon"] != params["plot_layer_epsilon"]
+            or [t["beta"] for t in coarse["trials"]] != params["plot_layer_betas"]
+            or any(len(coarse["shortlist"][v]) != n or len(set(coarse["shortlist"][v])) != n
+                   or not set(coarse["shortlist"][v]).issubset(layers) for v in VARIABLES)):
+        raise ValueError(f"Incompatible Stage A shortlist in {previous}")
+    return coarse
 
 
 def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, prefix):
@@ -260,7 +283,10 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
     if method == "plot":
         coarse_path = root / "coarse_layers.json"
         if not coarse_path.exists():
-            coarse = localize_layers(model, tokenizer, rows, banks, prefix, layers, args, seed)
+            if args.reuse_coarse_root is None:
+                coarse = localize_layers(model, tokenizer, rows, banks, prefix, layers, args, seed)
+            else:
+                coarse = reuse_coarse(args.reuse_coarse_root / root.name, manifest)
             write_json(coarse_path, coarse)
         shortlist = read_json(coarse_path)["shortlist"]
         print(f"[plot seed {seed}] Stage A UOT {shortlist}", flush=True)
@@ -311,4 +337,7 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
                 "readout_cal_acc": readout["validation_accuracy"],
                 "best_epoch": ckpt.get("best_epoch", ""), "width": ckpt["subspace_dim"],
             })
+            if method == "plot":
+                summary[-1].update({key: ckpt["selected"][key]
+                                    for key in ("block_size", "top_k", "strength")})
         write_csv(root / "summary.csv", summary)

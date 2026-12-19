@@ -136,7 +136,12 @@ def parse_args(argv):
     plot.add_argument("--plot-layer-epsilon", type=float, default=0.5)
     plot.add_argument("--plot-layer-betas", type=float, nargs="+", default=[0.1, 0.3, 1., 3.],
                       help="Stage A neural KL penalties selected by full-layer CAL IIA")
-    plot.add_argument("--plot-block-size", type=int, default=16)
+    widths = plot.add_mutually_exclusive_group()
+    widths.add_argument("--plot-block-size", type=int, default=16)
+    widths.add_argument("--plot-block-sizes", type=int, nargs="+",
+                        help="Cross these Stage B widths with every top-k and strength")
+    plot.add_argument("--reuse-coarse-root", type=Path,
+                      help="Read matching Stage A results from this previous result root")
     plot.add_argument("--plot-top-k", nargs="+", type=int, default=[4])
     plot.add_argument("--plot-strengths", nargs="+", type=float, default=[0.5, 1., 2., 4., 8., 16.])
     plot.add_argument("--plot-epsilon", type=float, default=1.)
@@ -146,12 +151,21 @@ def parse_args(argv):
     plot.add_argument("--plot-train-size", type=int, default=0,
                       help="Optional seed-specific cap per controlled TRAIN family (0 = all)")
     args = p.parse_args(argv)
+    if args.plot_block_sizes is None:
+        del args.plot_block_sizes  # Preserve single-width run manifests.
+    else:
+        if min(args.plot_block_sizes) < 1:
+            p.error("PLOT block sizes must be positive")
+        args.plot_block_sizes = list(dict.fromkeys(args.plot_block_sizes))
+        args.plot_block_size = args.plot_block_sizes[0]
     if args.feature_basis == "pca":
         if args.pca_rank is None:
             args.pca_rank = 512
         if args.pca_rank < 1:
             p.error("--pca-rank must be positive")
         args.result_root = args.result_root / f"pca_r{args.pca_rank}"
+        if args.reuse_coarse_root is not None:
+            args.reuse_coarse_root /= f"pca_r{args.pca_rank}"
     elif args.pca_rank is not None:
         p.error("--pca-rank requires --feature-basis pca")
     if len(set(args.methods)) != len(args.methods):
