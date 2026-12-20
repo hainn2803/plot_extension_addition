@@ -60,6 +60,23 @@ Check `summary.csv` for the 13 checkpoints, including `dbm_lambda`,
 directory holds `config_summary.csv` (one row per pair) and
 `all_config_metrics.csv` (one row per metric and dataset for each pair).
 
+### Read the DBM sweep on CPU
+
+From the repository root, run `python read_addition_dbm_lambda.py` to print
+all four lambdas for seed 0. To restrict the selection, use e.g.
+`python read_addition_dbm_lambda.py --lambdas 0.1 1.0 --basis native pca sae`.
+The reader checks the 27 distinct ordered pairs, uses the pooled Sensitive
+columns and reports each regime separately. Each configuration receives
+equal weight for the mean, sample standard deviation and mean number of
+active features. `Recipient_T` measures transfer of the induced T state to
+a different recipient. The detailed CSV also includes direct C transfer.
+
+The default full report is `results_addition_dbm_lambda/addition_dbm_seed0.zip`.
+It contains `summary.csv` and `per_config.csv`, also written in the adjacent
+folder of the same name. Incomplete runs are listed and skipped. A partial
+report gets a separate `_partial` suffix. If a run has several evaluation
+profiles, pass `--profile eval_configs_all_<hash>` to select one.
+
 ## Quick start (run in this exact order)
 
 ```bash
