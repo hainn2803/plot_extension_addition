@@ -11,6 +11,59 @@ test evaluation comes after training, not before GDAS.
 For **PLOT/DBM**, see [PLOT and DBM baselines](#plot-and-dbm-baselines).
 For **GDBM-R/O**, see [Gradual DBM](#gradual-dbm).
 
+## Re-evaluate Restore for SDAS, GDAS-R and GDAS-O
+
+From the repository root on Tufts, check the trained handles and submit
+12 independent seed-0 jobs (one method, one dimension, one GPU and a
+one-hour time limit per job).
+
+```bash
+python addition_eval_restore.py --check-all
+bash submit_addition_restore.sh
+```
+
+The four dimensions are 32, 64, 128 and 256. Each job uses the saved
+`fixed_selection.json` or the same 27 pairs (C layers 16–22, T layers
+18–23, C < T) when the file is absent. The checkpoint roots are
+`runs_addition_controlled_c{d}_t{d}_fixed/{run}/trained_handles/`.
+The run names are `sdas_seed_0`, `gdas_02_seed_0` (GDAS-R) and
+`gdas_22_seed_0` (GDAS-O). GDAS uses the frozen T handle from its own run.
+
+The evaluator first looks for matching `eval_configs_all_*/test_pairs.json`
+in these runs. If absent, it reads the filtered C_only and C_T test cache
+and uses the original same-ones invariance sampler. All decoding uses the
+same answer prefix, greedy generation and numeric scoring as the DAS eval.
+
+- **Controlled** uses C_only pairs where clean decoding gives the base answer,
+  the counterfactual answer differs from the base, and patching C gives
+  that counterfactual answer. Restore succeeds if restoring clean T while
+  keeping the C patch recovers the base answer.
+- **Sensitive** applies the same rule and pools the successful restorations
+  and eligible counts over C_only and C_T before dividing.
+- **Invariance** keeps all C_invariance pairs and checks the final answer
+  against the base, preserving the original stability measure.
+
+To resume a single job or read the completed sweep on CPU, use
+
+```bash
+sbatch eval_addition_restore.slurm GDAS-O 64
+python read_addition_restore.py
+```
+
+Each job writes `results_addition_restore/d{d}/seed_0/{method}/` with
+settings, test pairs, per-pair JSON files, `per_config.csv` and `summary.csv`.
+Eligible indices refer to the saved test family. Restored predictions are
+in that index order. An empty denominator yields a blank score and the
+summary records how many configurations were valid. No training, readout
+fitting, replay or recipient evaluation runs. Prior eval directories are
+left untouched.
+
+The reader checks for all three methods and matching test pairs, then
+writes combined `per_config.csv` and `summary.csv` under
+`results_addition_restore/`. Means and sample SDs weight valid layer pairs
+equally. To read one finished dimension, use
+`python read_addition_restore.py --dims 64`.
+
 ## Addition DBM lambda sweep on the 27 SDAS configurations
 
 Run from the repository root with the existing `addition_controlled_data`.

@@ -56,6 +56,10 @@ def eos_ids(tokenizer):
 
 @torch.no_grad()
 def run_free_generation(model, bank, donor_states, Q, layer, tokenizer, batch_size, generation_cap):
+    """Pass (None, None, None) for an unpatched run with identical decoding."""
+    clean = donor_states is None and Q is None and layer is None
+    if not clean and (donor_states is None or Q is None or layer is None):
+        raise ValueError("Provide donor_states, Q and layer together")
     device = next(model.parameters()).device
     stop_ids = eos_ids(tokenizer)
     all_sequences = []
@@ -67,7 +71,7 @@ def run_free_generation(model, bank, donor_states, Q, layer, tokenizer, batch_si
         end = min(start + batch_size, len(bank["base_input_ids"]))
         ids = bank["base_input_ids"][start:end].to(device)
         mask = bank["base_attention_mask"][start:end].to(device)
-        donor = donor_states[start:end].to(device)
+        donor = None if clean else donor_states[start:end].to(device)
         positions = bank["base_positions"][start:end].to(device)
         rows = torch.arange(len(ids), device=device)
         finished = torch.zeros(len(ids), dtype=torch.bool, device=device)
@@ -84,14 +88,15 @@ def run_free_generation(model, bank, donor_states, Q, layer, tokenizer, batch_si
                     return (new_hidden,) + output[1:]
                 return new_hidden
 
-            handle = model.model.layers[layer].register_forward_hook(hook)
+            handle = None if clean else model.model.layers[layer].register_forward_hook(hook)
             try:
                 position_ids = (mask.long().cumsum(dim=-1) - 1).clamp(min=0)
                 outputs = model.model(input_ids=ids, attention_mask=mask, position_ids=position_ids, use_cache=False, return_dict=True)
                 next_logits = hidden_to_logits(model, outputs.last_hidden_state[:, -1, :])
                 next_ids = next_logits.argmax(dim=-1)
             finally:
-                handle.remove()
+                if handle is not None:
+                    handle.remove()
 
             append_ids = next_ids.clone()
             for i in range(len(ids)):
