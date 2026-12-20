@@ -8,12 +8,57 @@ test evaluation comes after training, not before GDAS.
 - **T** = tens digit after carry
 - **Y** = final numeric answer (possibly multi-token)
 
-The original `addition_train_standard_grid.py` and
-`addition_train_gradual_grid.py` are left intact. The new files reuse
-their loss functions, handle trainers, readouts, and chain evaluation.
-
 For **PLOT/DBM**, see [PLOT and DBM baselines](#plot-and-dbm-baselines).
 For **GDBM-R/O**, see [Gradual DBM](#gradual-dbm).
+
+## Addition DBM lambda sweep on the 27 SDAS configurations
+
+Run from the repository root with the existing `addition_controlled_data`.
+Use **one** of these commands depending on how many jobs you want.
+
+```bash
+# All 12 independent jobs, each requesting one GPU
+bash submit_addition_dbm_lambda.sh
+
+# Just the three bases at lambda 1
+bash submit_addition_dbm_lambda.sh 1.0
+
+# Just one job, PCA at lambda 5
+sbatch dbm_lambda/pca_lambda_5.sbatch
+```
+
+Each file in `dbm_lambda/*.sbatch` runs a single combination of
+`0.1, 1, 5, 10` and `native, pca, sae` with seed 0. The launcher also
+accepts decimal spellings such as `5.0` and an optional second argument
+for the basis. Set `MCQA_ENV` to override the Tufts conda environment.
+Submitting a completed or interrupted job again reuses compatible checkpoints
+and completed evaluations.
+
+The `--sdas27` option trains seven C masks at layers 16–22 and six T masks
+at layers 18–23. Each mask uses 10 epochs of controlled training with
+full-answer cross-entropy plus lambda times the mean soft gate. Controlled
+validation IIA selects the epoch of the hard mask (logit > 0). All 27
+ordered pairs with C below T from `run_addition_selected_all.sh` are kept,
+including layers with low DBM IIA or zero active features. The same job
+evaluates IIA and internal faithfulness on Controlled, Sensitive and
+Invariance, using different recipients for transfer.
+
+- **Native** masks residual coordinates directly.
+- **PCA** fits standardized PCA separately for each variable and layer on
+  paired TRAIN states. For N pairs it retains min(2N − 1, hidden size)
+  directions and swaps the projected raw residual differences.
+- **SAE** uses frozen Gemma Scope 2B residual JumpReLU dictionaries (16,384
+  features). The first run needs Hugging Face access to
+  `google/gemma-scope-2b-pt-res` or cached weights. The intervention adds
+  the decoded feature change to the base residual.
+
+Outputs go under
+`results_addition_dbm_lambda/lambda_{0.1,1,5,10}/{native,pca_std_rfull,sae}/dbm_seed_0/`.
+Check `summary.csv` for the 13 checkpoints, including `dbm_lambda`,
+`cal_iia`, `width` (active features) and `feature_dim` (available features).
+`selected_layers_dbm.csv` lists the 27 pairs. The `eval_configs_all_<hash>/`
+directory holds `config_summary.csv` (one row per pair) and
+`all_config_metrics.csv` (one row per metric and dataset for each pair).
 
 ## Quick start (run in this exact order)
 
@@ -478,7 +523,8 @@ includes U, so TEST uses the standard evaluator without refitting PCA.
   to each handle on factual controlled examples.
 - **DBM** learns one feature mask per variable and layer.
   It uses masked sequence CE on the whole numeric answer, AdamW with no
-  weight decay, 20 epochs, batch 32, learning rate 0.01, and a sigmoid
+  weight decay, 20 epochs by default (10 with `--sdas27`), batch 32,
+  learning rate 0.01, and a sigmoid
   temperature annealed from 1 to 0.01. The optional mean-gate penalty
   `--dbm-regularization` defaults to 0. The best epoch is chosen by
   controlled numeric CAL IIA with the hard mask (logit > 0).

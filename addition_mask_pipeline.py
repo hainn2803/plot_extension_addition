@@ -1,4 +1,4 @@
-"""Fit PLOT/DBM, select C<T pairs by controlled CAL IIA, then run all TEST regimes."""
+"""Fit PLOT/DBM, use CAL-selected or fixed SDAS pairs, then run all TEST regimes."""
 
 import argparse
 from pathlib import Path
@@ -10,6 +10,12 @@ from addition_pipeline_utils import (
 from addition_select_promising_layers import rows_from_csv, select_standard
 
 
+# Same variable-specific layers and ordering as run_addition_selected_all.sh.
+SDAS_LAYERS = {"C": list(range(16, 23)), "T": list(range(18, 24))}
+SDAS_PAIRS = [dict(C_layer=c, T_layer=t) for t in SDAS_LAYERS["T"]
+              for c in SDAS_LAYERS["C"] if c < t]
+
+
 def run_dir(args, method, seed):
     folder = "plot_uot" if method == "plot" else method
     return args.result_root / f"{folder}_seed_{seed}"
@@ -19,6 +25,12 @@ def check_basis(args, manifest):
     if (manifest.get("feature_basis", "native") != args.feature_basis
             or manifest.get("pca_rank") != args.pca_rank):
         raise ValueError("Feature basis or PCA rank does not match training")
+    if manifest.get("variable_layers") != getattr(args, "variable_layers", None):
+        raise ValueError("Layer grid does not match training")
+    if getattr(args, "sdas27", False):
+        if (manifest["params"]["dbm_regularization"] != args.dbm_regularization or
+                (args.feature_basis == "pca" and manifest.get("pca_mode") != "standardized_full")):
+            raise ValueError("DBM lambda or PCA mode does not match training")
 
 
 def calibration_selection(args, method):
@@ -43,12 +55,16 @@ def calibration_selection(args, method):
                 or not set(shortlist[v]).issubset(manifest["layers"]) for v in ("C", "T")
             ):
                 raise ValueError(f"Invalid UOT shortlist in {root}")
+        elif getattr(args, "sdas27", False):
+            shortlist = SDAS_LAYERS
         else:
             shortlist = {v: manifest["layers"] for v in ("C", "T")}
         expected = {(v, layer) for v in ("C", "T") for layer in shortlist[v]}
         for row in rows_from_csv(root / "summary.csv"):
             key = row["variable"], int(row["layer"])
             score = float(row["cal_iia"])
+            if getattr(args, "sdas27", False) and float(row["dbm_lambda"]) != args.dbm_regularization:
+                raise ValueError(f"Incorrect DBM lambda at {key} in {root}")
             if int(row["seed"]) != seed or key not in expected or not 0 <= score <= 1:
                 raise ValueError(f"Invalid or duplicate CAL row in {root}: {row}")
             expected.remove(key)
@@ -61,6 +77,11 @@ def calibration_selection(args, method):
 
     summary = [dict(variable=v, layer=layer, cal_iia=mean(values), n_seeds=len(values))
                for (v, layer), values in sorted(scores.items()) if len(values) == len(args.seeds)]
+    if getattr(args, "sdas27", False):
+        # CAL chooses each checkpoint's epoch only. Do not filter this grid by DBM IIA.
+        return dict(method=method, seeds=args.seeds, layers=SDAS_LAYERS, pairs=SDAS_PAIRS,
+                    selection_source="fixed_sdas27", threshold_pct=None,
+                    feature_basis=args.feature_basis, dbm_lambda=args.dbm_regularization), summary
     common = {v: [r["layer"] for r in summary if r["variable"] == v] for v in ("C", "T")}
     if not all(common.values()):
         raise ValueError(f"No common shortlisted layers across seeds: {common}")
@@ -94,6 +115,11 @@ def evaluate(args, method, seed, loaded):
     root = run_dir(args, method, seed)
     manifest = read_json(root / "run_manifest.json")
     check_basis(args, manifest)
+    if args.sdas27:
+        selected = read_json(root / "selected_layers_dbm.json")
+        if (selected["pairs"] != SDAS_PAIRS or selected.get("dbm_lambda") != args.dbm_regularization
+                or selected.get("feature_basis") != args.feature_basis):
+            raise ValueError(f"Stale fixed SDAS selection in {root}")
     if (manifest["method"] != method or manifest["seed"] != seed
             or manifest["data"]["model"] != str(loaded[0].config._name_or_path)
             or args.generation_cap != manifest["generation_cap"]
@@ -115,10 +141,12 @@ def evaluate(args, method, seed, loaded):
 def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("--stage", choices=("all", "train", "select", "eval"), default="all")
-    p.add_argument("--methods", nargs="+", choices=MASK_METHODS, default=list(MASK_METHODS))
-    p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
-    p.add_argument("--feature-basis", choices=("native", "pca"), default="native")
-    p.add_argument("--pca-rank", type=int, help="PCs retained per layer (default 512 with PCA)")
+    p.add_argument("--methods", nargs="+", choices=MASK_METHODS)
+    p.add_argument("--seeds", type=int, nargs="+")
+    p.add_argument("--feature-basis", choices=("native", "pca", "sae"), default="native")
+    p.add_argument("--sdas27", action="store_true",
+                   help="DBM on the 27 fixed SDAS C<T pairs. PCA uses per-variable standardized full rank.")
+    p.add_argument("--pca-rank", type=int, help="PCs per layer (default 512, fixed full rank with --sdas27)")
     p.add_argument("--layers", default="all", help="all, comma-separated or half-open range e.g. 0:26")
     p.add_argument("--threshold-pct", type=float, default=5., help="CAL window in percentage points")
     p.add_argument("--result-root", type=Path, default=Path("results_addition_masks"))
@@ -132,7 +160,7 @@ def parse_args(argv):
     p.add_argument("--eval-batch-size", type=int, default=32)
     dbm = p.add_argument_group("DBM")
     dbm.add_argument("--train-batch-size", type=int, default=32)
-    dbm.add_argument("--epochs", type=int, default=20)
+    dbm.add_argument("--epochs", type=int, help="10 for --sdas27, otherwise 20")
     dbm.add_argument("--lr", type=float, default=0.01)
     dbm.add_argument("--dbm-regularization", type=float, default=0.)
     plot = p.add_argument_group("PLOT")
@@ -156,6 +184,16 @@ def parse_args(argv):
     plot.add_argument("--plot-train-size", type=int, default=0,
                       help="Optional seed-specific cap per controlled TRAIN family (0 = all)")
     args = p.parse_args(argv)
+    dbm_only = args.sdas27 or args.feature_basis == "sae"
+    args.methods = args.methods or (["dbm"] if dbm_only else list(MASK_METHODS))
+    args.seeds = args.seeds or ([0] if args.sdas27 else list(range(5)))
+    if args.epochs is None:
+        args.epochs = 10 if args.sdas27 else 20
+    if dbm_only and args.methods != ["dbm"]:
+        p.error("The fixed SDAS grid and Gemma Scope SAE are available for DBM only")
+    if not 0 <= args.dbm_regularization < float("inf"):
+        p.error("--dbm-regularization must be finite and nonnegative")
+    args.variable_layers = SDAS_LAYERS if args.sdas27 else None
     if args.plot_block_sizes is None:
         del args.plot_block_sizes  # Preserve single-width run manifests.
     else:
@@ -163,7 +201,14 @@ def parse_args(argv):
             p.error("PLOT block sizes must be positive")
         args.plot_block_sizes = list(dict.fromkeys(args.plot_block_sizes))
         args.plot_block_size = args.plot_block_sizes[0]
-    if args.feature_basis == "pca":
+    if args.sdas27:
+        if args.layers != "all" or args.pca_rank is not None:
+            p.error("--sdas27 fixes the layer grid and uses full rank for PCA")
+        args.layers = ",".join(map(str, sorted(set().union(*SDAS_LAYERS.values()))))
+        if args.result_root == Path("results_addition_masks"):
+            args.result_root = Path("results_addition_dbm_lambda") / f"lambda_{args.dbm_regularization:g}"
+        args.result_root /= "pca_std_rfull" if args.feature_basis == "pca" else args.feature_basis
+    elif args.feature_basis == "pca":
         if args.pca_rank is None:
             args.pca_rank = 512
         if args.pca_rank < 1:
@@ -173,6 +218,8 @@ def parse_args(argv):
             args.reuse_coarse_root /= f"pca_r{args.pca_rank}"
     elif args.pca_rank is not None:
         p.error("--pca-rank requires --feature-basis pca")
+    elif args.feature_basis == "sae":
+        args.result_root /= "sae"
     if len(set(args.methods)) != len(args.methods):
         p.error("Provide each method only once")
     if min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds):

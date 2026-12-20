@@ -18,7 +18,7 @@ import torch
 from addition_data_load import (
     build_pair_bank, build_factual_t_bank, get_answer_prefix_ids, load_addition_rows, read_jsonl, run_model_correctness,
 )
-from addition_das import collect_layer_states
+from addition_das import collect_layer_states, load_handle
 from addition_neural_network import load_gemma_model
 from addition_eval_selected import get_paths, load_pair
 from addition_eval_profile import profile_settings
@@ -374,8 +374,8 @@ def recipient_metrics(model, tokenizer, bank, schedules, prefix, variable,
 def evaluate(args, model, tokenizer, families, banks, factual, prefix, schedules, c, t):
     c_cp, c_ro, t_cp, t_ro = load_pair(args, c, t)
     device = next(model.parameters()).device
-    Q_c = c_cp['basis'].float().to(device)
-    Q_t = t_cp['basis'].float().to(device)
+    Q_c = load_handle(c_cp, device)
+    Q_t = load_handle(t_cp, device)
     W_c = c_ro['W_C'].float().to(device)
     b_c = c_ro['b_C'].float().to(device)
     W_t = t_ro['W_T'].float().to(device)
@@ -458,8 +458,8 @@ def backfill_invariance_recipients(args, model, tokenizer, banks, prefix,
         return False
     c_cp, _, t_cp, t_ro = load_pair(args, c, t)
     device = next(model.parameters()).device
-    Q_c = c_cp['basis'].float().to(device)
-    Q_t = t_cp['basis'].float().to(device)
+    Q_c = load_handle(c_cp, device)
+    Q_t = load_handle(t_cp, device)
     W_t = t_ro['W_T'].float().to(device)
     b_t = t_ro['b_T'].float().to(device)
     for variable in missing:

@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from addition_das import handle_delta, handle_features
 from addition_das import LearnedSubspace, collect_layer_states, hidden_to_logits, run_das_intervention, sequence_cross_entropy, set_seed, slice_teacher_bank
 from addition_data_load import build_all_banks, build_state_inputs, load_addition_rows
 from addition_neural_network import load_gemma_model
@@ -77,7 +78,7 @@ def run_free_generation(model, bank, donor_states, Q, layer, tokenizer, batch_si
                 hidden = output[0] if isinstance(output, tuple) else output
                 new_hidden = hidden.clone()
                 current = hidden[rows, positions, :].float()
-                delta = ((donor.float() - current) @ Q) @ Q.T
+                delta = handle_delta(Q, current, donor.float())
                 new_hidden[rows, positions, :] = (current + delta).to(hidden.dtype)
                 if isinstance(output, tuple):
                     return (new_hidden,) + output[1:]
@@ -134,13 +135,13 @@ def free_y_accuracy(model, tokenizer, bank, donor_states, Q, layer, batch_size, 
 def projected_swap_state(base_state, source_state, Q):
     base = base_state.reshape(base_state.shape[0], -1).to(Q.device).float()
     source = source_state.reshape(source_state.shape[0], -1).to(Q.device).float()
-    swapped = base + ((source - base) @ Q) @ Q.T
+    swapped = base + handle_delta(Q, base, source)
     return swapped.reshape(base_state.shape)
 
 
 def readout_logits(states, Q, W, b):
     flat = states.reshape(states.shape[0], -1).to(Q.device).float()
-    return (flat @ Q) @ W.T + b
+    return handle_features(Q, flat) @ W.T + b
 
 
 def build_factual_c_bank(tokenizer, pair_rows, prefix_ids):
@@ -163,12 +164,13 @@ def build_factual_c_bank(tokenizer, pair_rows, prefix_ids):
 def fit_c_readout(model, train_bank, validation_bank, Q, layer, batch_size, seed):
     set_seed(seed)
     device = next(model.parameters()).device
-    Q = Q.float().to(device)
+    if torch.is_tensor(Q):
+        Q = Q.float().to(device)
 
     train_states = collect_layer_states(model, train_bank["input_ids"], train_bank["attention_mask"], train_bank["positions"], layer, batch_size).to(device)
     val_states = collect_layer_states(model, validation_bank["input_ids"], validation_bank["attention_mask"], validation_bank["positions"], layer, batch_size).to(device)
-    x_train = (train_states @ Q).detach()
-    x_val = (val_states @ Q).detach()
+    x_train = handle_features(Q, train_states).detach()
+    x_val = handle_features(Q, val_states).detach()
     y_train = train_bank["target"].to(device)
     y_val = validation_bank["target"].to(device)
 
@@ -202,7 +204,7 @@ def fit_c_readout(model, train_bank, validation_bank, Q, layer, batch_size, seed
                     "W_C": weights.cpu(),
                     "b_C": bias.cpu(),
                     "layer": int(layer),
-                    "basis": Q.detach().cpu(),
+                    "basis": Q.detach().cpu() if torch.is_tensor(Q) else None,
                     "validation_accuracy": accuracy,
                     "penalty": float(penalty),
                     "seed": int(seed),
@@ -241,7 +243,7 @@ def capture_t_after_c(model, bank, source_c, Q_c, c_layer, t_layer, batch_size):
             hidden = output[0] if isinstance(output, tuple) else output
             new_hidden = hidden.clone()
             current = hidden[rows, positions, :].float()
-            delta = ((donor.float() - current) @ Q_c) @ Q_c.T
+            delta = handle_delta(Q_c, current, donor.float())
             new_hidden[rows, positions, :] = (current + delta).to(hidden.dtype)
             if isinstance(output, tuple):
                 return (new_hidden,) + output[1:]
@@ -287,7 +289,7 @@ def run_c_restoration(model, bank, source_c, Q_c, c_layer, clean_base_t, Q_t, t_
                 hidden = output[0] if isinstance(output, tuple) else output
                 new_hidden = hidden.clone()
                 current = hidden[rows, positions, :].float()
-                delta = ((c_donor.float() - current) @ Q_c) @ Q_c.T
+                delta = handle_delta(Q_c, current, c_donor.float())
                 new_hidden[rows, positions, :] = (current + delta).to(hidden.dtype)
                 if isinstance(output, tuple):
                     return (new_hidden,) + output[1:]
@@ -297,7 +299,7 @@ def run_c_restoration(model, bank, source_c, Q_c, c_layer, clean_base_t, Q_t, t_
                 hidden = output[0] if isinstance(output, tuple) else output
                 new_hidden = hidden.clone()
                 current = hidden[rows, positions, :].float()
-                delta = ((clean_t.float() - current) @ Q_t) @ Q_t.T
+                delta = handle_delta(Q_t, current, clean_t.float())
                 new_hidden[rows, positions, :] = (current + delta).to(hidden.dtype)
                 if isinstance(output, tuple):
                     return (new_hidden,) + output[1:]

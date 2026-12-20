@@ -6,7 +6,7 @@ from pathlib import Path
 
 import torch
 
-from addition_das import collect_layer_states, set_seed
+from addition_das import collect_layer_states, load_handle, readout_matches, set_seed
 from addition_data_load import (
     CACHE_VERSION, answer_content_ids, build_c_only_pair, build_factual_t_bank,
     build_pair_bank, build_t_only_pair, get_answer_prefix_ids, read_jsonl,
@@ -17,7 +17,8 @@ from addition_pipeline_utils import (
     count_layers, file_hash, handle_paths, load_checkpoint, parse_layers,
     read_json, write_csv, write_json,
 )
-from addition_pca import layer_pca
+from addition_pca import fit_dbm_pca, layer_pca
+from addition_sae import DEFAULT_ID_TEMPLATE, DEFAULT_RELEASE, SaeSite, load_sae
 from addition_plot import coarse_shortlist, fit_plot, plot_candidates, plot_cost
 from addition_train_standard_grid import (
     METRIC_VERSION, build_factual_c_bank, fit_c_readout, free_y_accuracy,
@@ -274,13 +275,19 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
                         pca_revision=getattr(model.config, "_commit_hash", None),
                         pca_train_sha256=hashlib.sha256(
                             json.dumps(rows["train"], sort_keys=True).encode()).hexdigest())
+        if args.sdas27:
+            manifest["pca_mode"] = "standardized_full"
+    elif args.feature_basis == "sae":
+        manifest.update(feature_basis="sae", sae_release=DEFAULT_RELEASE, sae_id_template=DEFAULT_ID_TEMPLATE)
+    if args.sdas27:
+        manifest["variable_layers"] = args.variable_layers
     path = root / "run_manifest.json"
     if not path.exists() and (root / "trained_handles").exists():
         raise ValueError(f"Missing manifest for existing handles in {root}")
     if path.exists() and read_json(path) != manifest:
         raise ValueError(f"Run settings changed for {root}. Choose another --result-root.")
     write_json(path, manifest)
-    shortlist = {v: layers for v in VARIABLES}
+    shortlist = args.variable_layers or {v: layers for v in VARIABLES}
     if method == "plot":
         coarse_path = root / "coarse_layers.json"
         if not coarse_path.exists():
@@ -300,9 +307,14 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
         paths = {v: handle_paths(root, v, layer) for v in targets}
         components = None
         basis_info = {"feature_basis": args.feature_basis}
-        if args.feature_basis == "pca":
+        if args.feature_basis == "pca" and not args.sdas27:
             components, fingerprint = layer_pca(model, banks, layer, manifest, root)
             basis_info.update(pca_rank=args.pca_rank, pca_sha256=fingerprint)
+        elif args.feature_basis == "sae":
+            basis_info.update(sae_release=DEFAULT_RELEASE, sae_id=DEFAULT_ID_TEMPLATE.format(layer=layer))
+            if any(not p[0].exists() for p in paths.values()):
+                sae = load_sae(DEFAULT_RELEASE, basis_info["sae_id"], next(model.parameters()).device)
+                components = SaeSite(sae, 1)
         if method == "plot" and not all(p[0].exists() for p in paths.values()):
             for var, ckpt in train_plot(model, tokenizer, rows, banks, prefix, layer, args,
                                         seed, components, targets):
@@ -311,6 +323,8 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
         for var in targets:
             handle, probe = paths[var]
             if method == "dbm" and not handle.exists():
+                if args.sdas27 and args.feature_basis == "pca":
+                    components = fit_dbm_pca(model, banks[var]["train"], layer, args.eval_batch_size)
                 ckpt = train_dbm(
                     model, tokenizer, banks[var]["train"], banks[var]["validation"],
                     layer, var, args.epochs, args.lr, args.train_batch_size, args.eval_batch_size,
@@ -319,18 +333,27 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
                 save_tensor(handle, dict(ckpt, **basis_info))
             ckpt = load_checkpoint(handle, var, layer, method)
             if (ckpt.get("feature_basis", "native") != args.feature_basis
+                    or ckpt.get("sae_id") != basis_info.get("sae_id")
+                    or ckpt.get("sae_release") != basis_info.get("sae_release")
                     or ckpt.get("pca_sha256") != basis_info.get("pca_sha256")):
                 raise RuntimeError(f"Feature basis mismatch in {handle}")
+            if args.sdas27 and (ckpt.get("dbm_lambda") != args.dbm_regularization
+                                or not torch.equal(ckpt["gate"], ckpt["mask_logits"] > 0)
+                                or int(ckpt["gate"].sum()) != ckpt["subspace_dim"]):
+                raise RuntimeError(f"Incorrect DBM lambda or mask in {handle}")
             if not probe.exists():
                 fit = fit_c_readout if var == "C" else fit_t_readout
                 factual = banks[var + "_factual"]
-                readout = fit(model, factual["train"], factual["validation"], ckpt["basis"],
+                basis = load_handle(ckpt, next(model.parameters()).device)
+                readout = fit(model, factual["train"], factual["validation"], basis,
                               layer, args.eval_batch_size, seed)
+                if args.feature_basis == "sae":
+                    readout.update(**basis_info, gate=ckpt["gate"])
                 save_tensor(probe, readout)
             else:
                 readout = torch.load(probe, map_location="cpu", weights_only=False)
             if (ckpt["seed"] != seed or readout["layer"] != layer
-                    or not torch.equal(readout["basis"], ckpt["basis"])):
+                    or not readout_matches(ckpt, readout)):
                 raise RuntimeError(f"Mismatched checkpoint/readout in {handle.parent}")
             summary.append({
                 "variable": var, "layer": layer, "seed": seed,
@@ -338,6 +361,8 @@ def train_run(model, tokenizer, args, root, method, seed, rows, sig, banks, pref
                 "readout_cal_acc": readout["validation_accuracy"],
                 "best_epoch": ckpt.get("best_epoch", ""), "width": ckpt["subspace_dim"],
             })
+            if args.sdas27 or args.feature_basis == "sae":
+                summary[-1].update(dbm_lambda=args.dbm_regularization, feature_dim=ckpt["mask_logits"].numel())
             if method == "plot":
                 summary[-1].update({key: ckpt["selected"][key]
                                     for key in ("block_size", "top_k", "strength")})

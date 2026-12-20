@@ -59,3 +59,23 @@ def layer_pca(model, banks, layer, manifest, root):
     if fit["key"] != key or u.shape != (key["hidden"], rank) or not torch.isfinite(u).all():
         raise RuntimeError(f"Invalid PCA cache: {path}")
     return u, hashlib.sha256(u.numpy().tobytes()).hexdigest()
+
+
+@torch.no_grad()
+def fit_dbm_pca(model, train_bank, layer, batch_size):
+    """MCQA standardized full PCA, separately for each variable's controlled TRAIN pairs."""
+    base, source = [
+        collect_layer_states(model, train_bank[side + "_input_ids"],
+                             train_bank[side + "_attention_mask"], train_bank[side + "_positions"],
+                             layer, batch_size).cpu().float()
+        for side in ("base", "source")
+    ]
+    if base.shape != source.shape or not len(base):
+        raise ValueError("Expected nonempty paired TRAIN observations")
+    x = torch.cat([part for pair in zip(base.split(batch_size), source.split(batch_size))
+                   for part in pair])
+    standardized = (x - x.mean(0)) / x.std(0, unbiased=True).clamp_min(1e-6)
+    # Use the shape bound, including degenerate directions, as in MCQA.
+    # Swaps operate on raw residual differences in the resulting directions.
+    rank = min(len(x) - 1, x.size(1))
+    return torch.linalg.svd(standardized, full_matrices=False).Vh[:rank].T.contiguous()

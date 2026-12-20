@@ -1,4 +1,4 @@
-"""Native or PCA feature desiderata-based masking (DBM) for Addition.
+"""Native, PCA or Gemma Scope feature desiderata-based masking (DBM) for Addition.
 
 The mask, optimizer, temperature schedule and sparsity penalty follow
 jchang153/causal-abstractions-ot, experiments/mcqa/mcqa_experiment/dbm.py
@@ -17,6 +17,7 @@ from addition_das import (
     set_seed,
     slice_teacher_bank,
 )
+from addition_sae import SaeSite
 
 
 def run_mask_intervention(model, bank, source_states, gate, layer, components=None):
@@ -36,7 +37,9 @@ def run_mask_intervention(model, bank, source_states, gate, layer, components=No
     if donor.ndim != 2 or len(donor) != len(ids):
         raise ValueError("Expected donor [batch, hidden]")
     width = donor.shape[1]
-    if components is not None:
+    if isinstance(components, SaeSite):
+        width = components.feature_dim
+    elif components is not None:
         if components.ndim != 2 or components.shape[0] != width:
             raise ValueError("Expected PCA components [hidden, rank]")
         width = components.shape[1]
@@ -49,11 +52,12 @@ def run_mask_intervention(model, bank, source_states, gate, layer, components=No
         base = hidden[rows, positions].float()
         # The PCA mean cancels between donor and base. Only add the
         # selected change, preserving the residual outside the PCA span.
-        delta = donor - base
-        if components is None:
-            delta = gate * delta
+        if isinstance(components, SaeSite):
+            delta = components.delta(base, donor, gate)
+        elif components is None:
+            delta = gate * (donor - base)
         else:
-            delta = ((delta @ components) * gate) @ components.T
+            delta = (((donor - base) @ components) * gate) @ components.T
         updated = hidden.clone()
         updated[rows, positions] = (base + delta).to(hidden.dtype)
         return (updated, *output[1:]) if isinstance(output, tuple) else updated
@@ -97,6 +101,8 @@ def gate_to_basis(gate, components=None):
 
 def hard_mask_basis(mask_logits, components=None):
     """Use a strict threshold so untouched logits are never selected."""
+    if isinstance(components, SaeSite):
+        return components.handle(mask_logits > 0)
     return gate_to_basis(mask_logits > 0, components)
 
 
@@ -132,9 +138,14 @@ def train_dbm(
 
     train_source = source_states(train_bank)
     cal_source = source_states(validation_bank)
-    if components is not None:
+    is_sae = isinstance(components, SaeSite)
+    if is_sae:
+        width = components.feature_dim
+    elif components is not None:
         components = components.to(device)
-    width = model.config.hidden_size if components is None else components.shape[1]
+        width = components.shape[1]
+    else:
+        width = model.config.hidden_size
     mask_logits = torch.nn.Parameter(torch.zeros(width, device=device, dtype=torch.float32))
     optimizer = torch.optim.AdamW([mask_logits], lr=lr, weight_decay=0.0)
     total_steps = epochs * math.ceil(n / train_batch_size)
@@ -186,7 +197,9 @@ def train_dbm(
         "layer": layer,
         "token_position": "answer_start",
         "metric_version": METRIC_VERSION,
-        "basis": hard_mask_basis(best_logits, components).cpu(),
+        "basis": None if is_sae else hard_mask_basis(best_logits, components).cpu(),
+        "gate": best_logits > 0,
+        "dbm_lambda": regularization_coefficient,
         "subspace_dim": int((best_logits > 0).sum().item()),
         "selected_feature_count": int((best_logits > 0).sum().item()),
         "mask_logits": best_logits,

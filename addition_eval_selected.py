@@ -13,6 +13,7 @@ from pathlib import Path
 
 import torch
 
+from addition_das import load_handle, readout_matches
 from addition_data_load import build_all_banks, load_addition_rows
 from addition_neural_network import load_gemma_model
 from addition_recipient_schedule import RECIPIENT_VERSION, prepare_schedules
@@ -88,6 +89,10 @@ def load_pair(args, c_layer, t_layer):
     t_ro = torch.load(t_ro_path, map_location="cpu", weights_only=False)
     if int(c_ro["layer"]) != c_layer or int(t_ro["layer"]) != t_layer:
         raise RuntimeError(f"Readout and DAS layer mismatch for C{c_layer}->T{t_layer}")
+    if args.method == "dbm":
+        for cp, ro, path in ((c_cp, c_ro, c_path), (t_cp, t_ro, t_path)):
+            if cp.get("feature_basis") == "sae" and not readout_matches(cp, ro):
+                raise RuntimeError(f"SAE readout does not match dictionary or gate in {path}")
     if args.method in GDBM_METHODS:
         meta = read_json(c_path.parent / "train_signature.json")
         manifest = read_json(Path(args.result_dir) / "run_manifest.json")
@@ -106,8 +111,8 @@ def load_pair(args, c_layer, t_layer):
 def evaluate_one(args, model, tokenizer, rows, banks, c_layer, t_layer,
                  c_cp, c_ro, t_cp, t_ro):
     device = next(model.parameters()).device
-    Q_c = c_cp["basis"].float().to(device)
-    Q_t = t_cp["basis"].float().to(device)
+    Q_c = load_handle(c_cp, device)
+    Q_t = load_handle(t_cp, device)
     W_c = c_ro["W_C"].float().to(device)
     b_c = c_ro["b_C"].float().to(device)
     W_t = t_ro["W_T"].float().to(device)
@@ -163,8 +168,8 @@ def evaluate_one(args, model, tokenizer, rows, banks, c_layer, t_layer,
 def evaluate_recipient_only(args, model, tokenizer, banks, schedules,
                             c_layer, t_layer, c_cp, c_ro, t_cp, t_ro):
     device = next(model.parameters()).device
-    Q_c = c_cp["basis"].float().to(device)
-    Q_t = t_cp["basis"].float().to(device)
+    Q_c = load_handle(c_cp, device)
+    Q_t = load_handle(t_cp, device)
     W_t = t_ro["W_T"].float().to(device)
     b_t = t_ro["b_T"].float().to(device)
     return eval_recipient(
