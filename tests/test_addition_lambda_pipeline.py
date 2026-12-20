@@ -156,3 +156,38 @@ class LambdaPipelineTest(unittest.TestCase):
         with patch.object(training, "train_dbm", side_effect=AssertionError("retrained")), \
                 patch("addition_eval_all.evaluate", side_effect=AssertionError("reevaluated")):
             pipeline.main(argv)
+
+        # Reuse the real DBM checkpoints and the saved TEST bank, with no probes
+        # or training required for the conditional restoration measurement.
+        import addition_eval_dbm_restore as restore
+        from read_addition_restore import read_records
+
+        opts = ["--lambda", "0.1", "--basis", basis, "--seed", "0",
+                "--result-root", str(self.root), "--output-dir", str(self.root / "restore"),
+                "--generation-cap", "2", "--device", "cpu"]
+        with patch.object(training, "train_dbm", side_effect=AssertionError("retrained")), \
+                patch("addition_eval_all.evaluate", side_effect=AssertionError("full evaluation ran")):
+            restore.main(opts)
+        folder = self.root / "restore" / run.relative_to(self.root)
+        rows = read_records(folder, seed=0, method="dbm", dbm_lambda=.1, basis=run.parent.name)
+        self.assertEqual(len(rows), 81)
+        for row in rows:
+            c, t = row["C_layer"], row["T_layer"]
+            scores = read_json(out / f"T_L{t}__C_L{c}" / "metrics.json")["metrics"]["C"]
+            if row["regime"] == "invariance":
+                self.assertEqual(row["n_eligible"], 4)
+                self.assertEqual(row["restore_pct"], 100 * scores["C_invariance"]["Y_restored_via_T"])
+            else:
+                # This model answers every clean input correctly, so eligibility
+                # on changing pairs coincides with correct direct C interventions.
+                family, n = ("C_only", 32) if row["regime"] == "controlled" else ("C_sensitive", 64)
+                self.assertEqual(row["n_total"], n)
+                self.assertEqual(row["n_eligible"], round(n * scores[family]["Y_after_C"]))
+                if c == 22:
+                    self.assertEqual(row["n_eligible"], 0)
+                    self.assertIsNone(row["restore_pct"])
+                if basis != "pca" and (c, t) == (16, 23):
+                    self.assertEqual(row["restore_pct"], 100.)
+        self.assertEqual(len(list(folder.glob("T_L*__C_L*.json"))), 27)
+        with patch.object(GridBlocks, "forward", side_effect=AssertionError("cached job reran")):
+            restore.main(opts)

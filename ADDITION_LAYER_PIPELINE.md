@@ -64,6 +64,46 @@ writes combined `per_config.csv` and `summary.csv` under
 equally. To read one finished dimension, use
 `python read_addition_restore.py --dims 64`.
 
+## Re-evaluate Restore for Addition DBM
+
+Use the saved DBM masks from the lambda sweep. To run all 12 seed-0 jobs
+on Tufts, submit from the repository root.
+
+```bash
+bash submit_addition_dbm_restore.sh
+```
+
+Each job requests one GPU for one hour and evaluates one lambda (0.1, 1,
+5 or 10) and one basis (Native, standardized full PCA or Gemma Scope SAE).
+To run a single job instead, use `bash submit_addition_dbm_restore.sh 0.1 pca`.
+The launcher checks that all requested runs have their 7 C and 6 T handles
+and that TEST pairs are available before submitting. No training or probe
+fitting runs. The evaluator uses the same 27 layer pairs, C eligibility
+rule, pooled Sensitive counts and full Invariance bank as DAS Restore.
+
+All new jobs prefer the same `results_addition_restore/d64/seed_0/SDAS/test_pairs.json`.
+If absent, they look for the first complete saved DBM `eval_configs_all_*/test_pairs.json`
+in lambda then basis order. To pin another bank, export
+`ADDITION_RESTORE_TEST_PAIRS` before submitting. A resumed job keeps its
+saved TEST pairs and reuses completed configurations by path. To recompute
+after changing the bank or masks, run the evaluator with `--force` on a GPU,
+for example `python addition_eval_dbm_restore.py --lambda 1 --basis sae --force`.
+
+Each job writes predictions, eligible indices, counts and scores under
+`results_addition_dbm_restore/lambda_{value}/{basis}/dbm_seed_0/`.
+The PCA directory is `pca_std_rfull`. The original DBM outputs are untouched.
+After the jobs finish, aggregate on CPU with
+
+```bash
+python read_addition_dbm_restore.py
+```
+
+The report writes `per_config.csv` and `summary.csv` under
+`results_addition_dbm_restore/`. For a subset, use e.g.
+`python read_addition_dbm_restore.py --lambdas 0.1 --basis native pca sae`.
+When no C patch qualifies, the score stays blank and that pair is excluded
+from the mean and sample standard deviation. See `valid_configs` for coverage.
+
 ## Addition DBM lambda sweep on the 27 SDAS configurations
 
 Run from the repository root with the existing `addition_controlled_data`.

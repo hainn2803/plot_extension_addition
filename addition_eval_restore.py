@@ -75,12 +75,13 @@ def summarize(rows):
     """One observation per valid layer configuration, not per example."""
     groups = {}
     for r in rows:
-        key = (r["method"], r["regime"], r["denominator"])
+        # DBM is indexed by regularization and feature basis, not a fixed DAS rank.
+        fields = ("dbm_lambda", "basis") if "dbm_lambda" in r else ("dim",)
+        key = tuple((k, r[k]) for k in (*fields, "seed", "method", "regime", "denominator"))
         groups.setdefault(key, []).append(r)
-    for (method, regime, denominator), group in groups.items():
+    for identity, group in groups.items():
         scores = [r["restore_pct"] for r in group if r["restore_pct"] is not None]
-        yield dict(dim=group[0]["dim"], seed=group[0]["seed"], method=method, regime=regime,
-                   denominator=denominator, configs=len(group), valid_configs=len(scores),
+        yield dict(identity, configs=len(group), valid_configs=len(scores),
                    n_total=sum(r["n_total"] for r in group),
                    n_eligible=sum(r["n_eligible"] for r in group),
                    n_restored=sum(r["n_restored"] for r in group),
