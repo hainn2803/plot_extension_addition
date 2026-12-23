@@ -43,8 +43,8 @@ for SPLIT in train validation test; do
     test -s "$DATA_DIR/$SPLIT.jsonl"
 done
 
-# Separate cache directories to avoid concurrent writes.
-if [ ! -d "$CACHE_DIR" ]; then
+# Reuse the local cache when available. Otherwise the loader builds one per dimension.
+if [ ! -d "$CACHE_DIR" ] && [ -d addition_filtered_cache ]; then
     cp -a addition_filtered_cache "$CACHE_DIR"
 fi
 

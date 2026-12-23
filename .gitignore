@@ -5,6 +5,7 @@ hf_cache/
 
 addition_controlled_data/
 addition_filtered_pairs/
+/addition_filtered_cache*/
 
 *.pt
 *.pth
@@ -14,15 +15,6 @@ addition_filtered_pairs/
 .DS_Store
 
 addition_constants.py
-# Generated figures
-*.png
-*.pdf
-*.svg
-*.jpg
-*.jpeg
-*.eps
-*.webp
-*.tiff
 
 # Generated plots and figures
 *.png
@@ -36,8 +28,15 @@ addition_constants.py
 plots/
 figures/
 plots_*/
+/addition_plots*/
 
 # Experimental outputs
+/addition_c*_all_results.csv
+/addition_cal_iia_dims_seed*.csv
+/addition_sdas_cal_iia_*.csv
+/addition_tables.txt
+/failure_mode_T_induced_vs_natural_combined.json
+/full_layer_iia_*.csv
 results/
 results_*/
 runs/
@@ -60,5 +59,6 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 
-# Plotting scripts
+# Local plotting and summary scripts
 plot_*.py
+/summarize_addition_cal_iia.py
