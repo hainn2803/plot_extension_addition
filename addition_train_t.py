@@ -4,6 +4,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from addition_das import handle_features
 from addition_das import LearnedSubspace, autoregressive_numeric_accuracy, autoregressive_token_iia, collect_layer_states, run_das_autoregressive, run_das_intervention, sequence_cross_entropy, sequence_iia, set_seed, slice_teacher_bank
 from addition_data_load import build_all_banks, load_addition_rows
 from addition_neural_network import load_gemma_model
@@ -121,13 +122,14 @@ def train_t(model, tokenizer, train_bank, validation_bank, test_bank, layer, sub
 def fit_t_readout(model, train_bank, validation_bank, Q, layer, batch_size=32, seed=0, save_path=None):
     set_seed(seed)
     device = next(model.parameters()).device
-    Q = Q.float().to(device)
+    if torch.is_tensor(Q):
+        Q = Q.float().to(device)
 
     train_states = collect_layer_states(model, train_bank["input_ids"], train_bank["attention_mask"], train_bank["positions"], layer, batch_size).to(device)
     validation_states = collect_layer_states(model, validation_bank["input_ids"], validation_bank["attention_mask"], validation_bank["positions"], layer, batch_size).to(device)
 
-    x_train = (train_states @ Q).detach()
-    x_validation = (validation_states @ Q).detach()
+    x_train = handle_features(Q, train_states).detach()
+    x_validation = handle_features(Q, validation_states).detach()
     y_train = train_bank["target_t"].to(device)
     y_validation = validation_bank["target_t"].to(device)
 
@@ -163,7 +165,7 @@ def fit_t_readout(model, train_bank, validation_bank, Q, layer, batch_size=32, s
                     "W_T": weights.cpu(),
                     "b_T": bias.cpu(),
                     "layer": int(layer),
-                    "basis": Q.detach().cpu(),
+                    "basis": Q.detach().cpu() if torch.is_tensor(Q) else None,
                     "validation_accuracy": float(accuracy),
                     "penalty": float(penalty),
                 }

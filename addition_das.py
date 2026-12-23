@@ -24,6 +24,40 @@ def set_seed(seed):
     torch.cuda.manual_seed_all(seed)
 
 
+def load_handle(checkpoint, device):
+    """Load a linear basis or a frozen nonlinear SAE handle on the model device."""
+    if checkpoint.get("feature_basis") == "sae":
+        from addition_sae import load_sae_handle
+        return load_sae_handle(checkpoint, device)
+    return checkpoint["basis"].float().to(device)
+
+
+def readout_matches(checkpoint, readout):
+    """Verify probe coordinates, including the exact dictionary and SAE mask."""
+    if checkpoint.get("feature_basis") == "sae":
+        return (readout.get("feature_basis") == "sae"
+                and readout.get("sae_release") == checkpoint["sae_release"]
+                and readout.get("sae_id") == checkpoint["sae_id"]
+                and torch.is_tensor(readout.get("gate"))
+                and torch.equal(checkpoint["gate"], readout["gate"]))
+    return (torch.is_tensor(readout.get("basis"))
+            and torch.equal(checkpoint["basis"], readout["basis"]))
+
+
+def handle_features(Q, states):
+    """Extract the coordinates used for fitting and scoring the linear probe."""
+    if torch.is_tensor(Q):
+        return states @ Q
+    return Q.project(states)
+
+
+def handle_delta(Q, base, donor):
+    """Compute the intervention relative to the current residual stream."""
+    if torch.is_tensor(Q):
+        return ((donor - base) @ Q) @ Q.T
+    return Q.delta(base, donor)
+
+
 def hidden_to_logits(model, hidden):
     logits = model.lm_head(hidden).float()
     softcap = getattr(model.config, "final_logit_softcapping", None)
@@ -172,7 +206,7 @@ def run_das_intervention(model, bank, source_states, Q, layer, batch_size=32, re
             hidden = output[0] if isinstance(output, tuple) else output
             new_hidden = hidden.clone()
             base_state = hidden[rows, intervention_positions, :].float()
-            delta = ((donor.float() - base_state) @ Q) @ Q.T
+            delta = handle_delta(Q, base_state, donor.float())
             new_hidden[rows, intervention_positions, :] = (base_state + delta).to(hidden.dtype)
 
             if isinstance(output, tuple):
@@ -217,7 +251,7 @@ def run_das_autoregressive(model, bank, source_states, Q, layer, batch_size=32):
                 hidden = output[0] if isinstance(output, tuple) else output
                 new_hidden = hidden.clone()
                 base_state = hidden[rows, intervention_positions, :].float()
-                delta = ((donor.float() - base_state) @ Q) @ Q.T
+                delta = handle_delta(Q, base_state, donor.float())
                 new_hidden[rows, intervention_positions, :] = (base_state + delta).to(hidden.dtype)
 
                 if isinstance(output, tuple):
